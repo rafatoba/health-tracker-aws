@@ -4,18 +4,24 @@ A version of the Health Tracker backend meant to run on AWS, instead of the curr
 (`../health-tracker`: Firestore + Cloud Run). See `../CLAUDE.md` for the overall project.
 
 It is at a very early stage: a Spring Boot skeleton with only a `GET /ping` endpoint
-(`ping/PingController`). There is no persistence, security or deployment yet. CI
+(`ping/PingController`), deployed to AWS Lambda behind API Gateway (REST API) with AWS SAM
+(`template.yaml`). There is no persistence or security yet. CI
 (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
 
 ## Stack
 
 - Java 25, Spring Boot 4.2 (`spring-boot-starter-webmvc`, validation), Lombok, Maven wrapper.
+- Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
+  (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
+  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway, DynamoDB next.
 - Base package: `dev.rafatoba.health_tracker_aws`.
 
 ## Commands
 
 - Build and test: `./mvnw verify` (on Windows PowerShell: `.\mvnw.cmd verify`).
-- Run locally: `./mvnw spring-boot:run`, then `GET http://localhost:8080/ping`.
+- No local server (Tomcat is excluded): test through `@WebMvcTest` and `LambdaHandlerTest`.
+- Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally), then
+  `GET <ApiUrl>ping`. Logs: `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
 
 ## Conventions
 

@@ -1,0 +1,48 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Week 2 - Spring Boot on Lambda behind API Gateway (no database yet)
+
+Globals:
+  Function:
+    Runtime: java25
+    Architectures: [arm64]     # Graviton: ~20% cheaper than x86
+    MemorySize: 1024           # more memory = more CPU = shorter cold start
+    Timeout: 30
+
+Resources:
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: com.amazonaws.serverless.proxy.spring.SpringDelegatingLambdaContainerHandler
+      Environment:
+        Variables:
+          MAIN_CLASS: dev.rafatoba.health_tracker_aws.HealthTrackerAwsApplication
+      Events:
+        ProxyApi:
+          Type: Api              # REST API (the one that comes up most in the exam)
+          Properties:
+            RestApiId: !Ref Api
+            Path: /{proxy+}      # Spring does all the routing
+            Method: ANY
+
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: dev
+      MethodSettings:            # request limit: the URL is public
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+
+  ApiFunctionLogGroup:           # without this, logs are kept forever
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ApiFunction}
+      RetentionInDays: 7
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the dev stage
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/dev/
