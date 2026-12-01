@@ -1,12 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Semana 2 - Spring Boot en Lambda detras de API Gateway (sin BD todavia)
+Description: Week 2 - Spring Boot on Lambda behind API Gateway (no database yet)
 
 Globals:
   Function:
     Runtime: java25
-    Architectures: [arm64]     # Graviton: ~20% mas barato que x86
-    MemorySize: 1024           # mas memoria = mas CPU = cold start mas corto
+    Architectures: [arm64]     # Graviton: ~20% cheaper than x86
+    MemorySize: 1024           # more memory = more CPU = shorter cold start
     Timeout: 30
 
 Resources:
@@ -20,23 +20,23 @@ Resources:
           MAIN_CLASS: dev.rafatoba.health_tracker_aws.HealthTrackerAwsApplication
       Events:
         ProxyApi:
-          Type: Api              # REST API (la que mas cae en el examen)
+          Type: Api              # REST API (the one that comes up most in the exam)
           Properties:
             RestApiId: !Ref Api
-            Path: /{proxy+}      # todo lo enruta Spring
+            Path: /{proxy+}      # Spring does all the routing
             Method: ANY
 
   Api:
     Type: AWS::Serverless::Api
     Properties:
       StageName: dev
-      MethodSettings:            # limite de peticiones: la URL es publica
+      MethodSettings:            # request limit: the URL is public
         - ResourcePath: '/*'
           HttpMethod: '*'
           ThrottlingRateLimit: 5
           ThrottlingBurstLimit: 10
 
-  ApiFunctionLogGroup:           # sin esto, los logs se guardan para siempre
+  ApiFunctionLogGroup:           # without this, logs are kept forever
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/${ApiFunction}
@@ -44,5 +44,5 @@ Resources:
 
 Outputs:
   ApiUrl:
-    Description: URL base del stage dev
+    Description: Base URL of the dev stage
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/dev/
