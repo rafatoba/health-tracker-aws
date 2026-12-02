@@ -25,6 +25,9 @@ Resources:
             RestApiId: !Ref Api
             Path: /{proxy+}      # Spring does all the routing
             Method: ANY
+      AutoPublishAlias: live
+      SnapStart:
+        ApplyOn: PublishedVersions
 
   Api:
     Type: AWS::Serverless::Api
