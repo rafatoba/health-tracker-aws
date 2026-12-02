@@ -3,9 +3,9 @@
 A version of the Health Tracker backend meant to run on AWS, instead of the current one on Google Cloud
 (`../health-tracker`: Firestore + Cloud Run). See `../CLAUDE.md` for the overall project.
 
-It is at a very early stage: a Spring Boot skeleton with only a `GET /ping` endpoint
-(`ping/PingController`), deployed to AWS Lambda behind API Gateway (REST API) with AWS SAM
-(`template.yaml`). There is no persistence or security yet. CI
+It is at an early stage: `GET /ping` and the first resource, weight measurements (`/api/v1/weights`, in
+DynamoDB), deployed to AWS Lambda behind API Gateway (REST API) with AWS SAM (`template.yaml`), with
+SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
 (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
 
 ## Stack
@@ -13,23 +13,45 @@ It is at a very early stage: a Spring Boot skeleton with only a `GET /ping` endp
 - Java 25, Spring Boot 4.2 (`spring-boot-starter-webmvc`, validation), Lombok, Maven wrapper.
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
-  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway, DynamoDB next.
+  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB.
+- DynamoDB through the AWS SDK v2 low-level client (`DynamoDbClient`, `url-connection-client`), one bean in
+  `common/DynamoDbConfig`. Table names come from environment variables set in `template.yaml`.
 - Base package: `dev.rafatoba.health_tracker_aws`.
 
 ## Commands
 
 - Build and test: `./mvnw verify` (on Windows PowerShell: `.\mvnw.cmd verify`).
-- No local server (Tomcat is excluded): test through `@WebMvcTest` and `LambdaHandlerTest`.
+- No local server (Tomcat is excluded): test through MockMvc and `LambdaHandlerTest`.
+- Repository tests run against DynamoDB Local in-process (`DynamoDBLocal` test dependency, no Docker); the
+  build copies its sqlite4java native libraries to `target/native-libs`.
 - Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally), then
   `GET <ApiUrl>ping`. Logs: `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
+
+## Data model (DynamoDB)
+
+- One table per resource, provisioned capacity (Always Free covers 25 RCU / 25 WCU per region, shared by
+  all tables; the weights table uses 5 / 5).
+- Partition key `userId`, sort key `id` (random UUID): get, update and delete by key. Lists by date use a
+  local secondary index with sort key on the date (`byMeasuredAt` for weights), queried newest first.
+- Dates are stored as ISO-8601 UTC text with fixed millis (`WeightRepository.format`), so text order is
+  time order. The list cursor is the base64 of `measuredAt|id`; the partition key always comes from the
+  caller, never from the cursor.
+- Update and delete use `attribute_exists(id)` conditions, so a missing id gives 404 instead of an upsert or
+  a silent success.
+- Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; the API is public, so it
+  must not hold real health data.
 
 ## Conventions
 
 - Unless a decision for this repo says otherwise, follow the conventions of `../health-tracker/CLAUDE.md`
   (one package per feature, uid from the JWT, Problem Details errors, `/api/v1/...`, cursor pagination,
   three tests per resource), replacing the Firestore/GCP specifics with their AWS equivalents.
-  Ask the user before choosing AWS services (database, compute, auth), since they are not decided yet.
-- Controller tests use `@WebMvcTest` with `MockMvc` (see `PingControllerTest`).
+  Ask the user before choosing new AWS services (authentication is still undecided).
+- Every resource has three tests, mirroring `weight`: `XServiceTest` (Mockito, the caller's uid is passed
+  through), `XControllerTest` (standalone MockMvc with `ApiExceptionHandler` and a mocked `CurrentUser`)
+  and `XRepositoryTest` (DynamoDB Local, including cross-user isolation, order and pagination).
+- `POST` returns 201 with a relative `Location` (`weights/{id}`): behind API Gateway Spring sees neither
+  the real host nor the stage, so an absolute URL built in the app would be wrong.
 - Git: repo `rafatoba/health-tracker-aws`. Work on a branch and open a PR; don't push to `main`.
 
 ## Agent files

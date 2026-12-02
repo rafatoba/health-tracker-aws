@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Week 2 - Spring Boot on Lambda behind API Gateway (no database yet)
+Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with DynamoDB
 
 Globals:
   Function:
@@ -18,6 +18,10 @@ Resources:
       Environment:
         Variables:
           MAIN_CLASS: dev.rafatoba.health_tracker_aws.HealthTrackerAwsApplication
+          WEIGHTS_TABLE: !Ref WeightsTable
+      Policies:                  # SAM policy template: CRUD on this table and its indexes only
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WeightsTable
       Events:
         ProxyApi:
           Type: Api              # REST API (the one that comes up most in the exam)
@@ -39,6 +43,38 @@ Resources:
           ThrottlingRateLimit: 5
           ThrottlingBurstLimit: 10
 
+  # One item per weight measurement. Access patterns:
+  #   get/update/delete one measurement -> table key (userId, id)
+  #   list a user's measurements by date -> LSI byMeasuredAt (userId, measuredAt)
+  WeightsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:      # only key attributes are declared; the rest is schemaless
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: measuredAt
+          AttributeType: S       # ISO-8601 UTC with fixed millis, so text order = time order
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH          # partition key
+        - AttributeName: id
+          KeyType: RANGE         # sort key
+      LocalSecondaryIndexes:     # same partition key, other sort key; only at table creation
+        - IndexName: byMeasuredAt
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: measuredAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      BillingMode: PROVISIONED   # Always Free covers 25 RCU / 25 WCU per region, shared by all tables
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+
   ApiFunctionLogGroup:           # without this, logs are kept forever
     Type: AWS::Logs::LogGroup
     Properties:
@@ -49,3 +85,6 @@ Outputs:
   ApiUrl:
     Description: Base URL of the dev stage
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/dev/
+  WeightsTableName:
+    Description: DynamoDB table with the weight measurements
+    Value: !Ref WeightsTable
