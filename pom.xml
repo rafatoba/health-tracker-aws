@@ -124,6 +124,9 @@
 				<configuration>
 					<systemPropertyVariables>
 						<sqlite4java.library.path>${project.build.directory}/native-libs</sqlite4java.library.path>
+						<!-- Required configuration (see application.properties); on Lambda it comes from the environment -->
+						<AWS_REGION>eu-north-1</AWS_REGION>
+						<WEIGHTS_TABLE>Weights-test</WEIGHTS_TABLE>
 					</systemPropertyVariables>
 				</configuration>
 			</plugin>

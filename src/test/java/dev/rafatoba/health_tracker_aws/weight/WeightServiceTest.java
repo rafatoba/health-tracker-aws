@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import dev.rafatoba.health_tracker_aws.common.ListQuery;
 import dev.rafatoba.health_tracker_aws.common.NotFoundException;
 import dev.rafatoba.health_tracker_aws.common.PageResponse;
 
@@ -40,10 +41,11 @@ class WeightServiceTest {
     @Test
     void listOnlyAsksForTheCallersData() {
         PageResponse<Weight> page = new PageResponse<>(List.of(), null);
-        when(repository.list("user-a", null, null, 30, null)).thenReturn(page);
+        ListQuery query = ListQuery.firstPage(30);
+        when(repository.list("user-a", query)).thenReturn(page);
 
-        assertEquals(page, service.list("user-a", null, null, 30, null));
-        verify(repository).list("user-a", null, null, 30, null);
+        assertEquals(page, service.list("user-a", query));
+        verify(repository).list("user-a", query);
         verifyNoMoreInteractions(repository);
     }
 

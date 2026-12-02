@@ -24,6 +24,9 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
 - No local server (Tomcat is excluded): test through MockMvc and `LambdaHandlerTest`.
 - Repository tests run against DynamoDB Local in-process (`DynamoDBLocal` test dependency, no Docker); the
   build copies its sqlite4java native libraries to `target/native-libs`.
+- Configuration has no defaults in `application.properties` (`AWS_REGION`, `WEIGHTS_TABLE`): a missing
+  variable stops the app at startup. On Lambda they come from the environment (`template.yaml`); tests get
+  them from `systemPropertyVariables` of `maven-surefire-plugin` in `pom.xml`.
 - Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally), then
   `GET <ApiUrl>ping`. Logs: `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
 
@@ -33,9 +36,13 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
   all tables; the weights table uses 5 / 5).
 - Partition key `userId`, sort key `id` (random UUID): get, update and delete by key. Lists by date use a
   local secondary index with sort key on the date (`byMeasuredAt` for weights), queried newest first.
-- Dates are stored as ISO-8601 UTC text with fixed millis (`WeightRepository.format`), so text order is
-  time order. The list cursor is the base64 of `measuredAt|id`; the partition key always comes from the
-  caller, never from the cursor.
+- Dates are stored as ISO-8601 UTC text with fixed millis (`common/SortableInstant`), so text order is
+  time order. The list cursor (`common/PageCursor`) is the base64 of `sortKey|id`; the partition key always
+  comes from the caller, never from the cursor.
+- Code shape per resource: `XRepository` has one method per access pattern and only builds requests;
+  `XItemMapper` translates between the record and the DynamoDB item (attribute names, types, keys, cursor).
+  Lists take `(uid, common/ListQuery)`; key conditions are built with `common/KeyCondition`, which keeps the
+  expression, names and values consistent.
 - Update and delete use `attribute_exists(id)` conditions, so a missing id gives 404 instead of an upsert or
   a silent success.
 - Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; the API is public, so it

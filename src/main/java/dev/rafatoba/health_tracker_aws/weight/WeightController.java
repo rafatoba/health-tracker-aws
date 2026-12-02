@@ -4,6 +4,7 @@ import java.net.URI;
 import java.time.Instant;
 
 import dev.rafatoba.health_tracker_aws.common.CurrentUser;
+import dev.rafatoba.health_tracker_aws.common.ListQuery;
 import dev.rafatoba.health_tracker_aws.common.PageResponse;
 
 import jakarta.validation.Valid;
@@ -38,9 +39,10 @@ class WeightController {
     PageResponse<WeightResponse> list(
             @RequestParam(required = false) Instant from,
             @RequestParam(required = false) Instant to,
-            @RequestParam(defaultValue = "30") int limit,
+            @RequestParam(defaultValue = "" + ListQuery.DEFAULT_LIMIT) int limit,
             @RequestParam(required = false) String cursor) {
-        PageResponse<Weight> page = service.list(currentUser.uid(), from, to, limit, cursor);
+        ListQuery query = new ListQuery(from, to, limit, cursor);
+        PageResponse<Weight> page = service.list(currentUser.uid(), query);
         return new PageResponse<>(page.items().stream().map(WeightResponse::from).toList(), page.nextCursor());
     }
 

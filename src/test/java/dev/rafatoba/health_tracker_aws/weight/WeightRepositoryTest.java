@@ -14,6 +14,7 @@ import com.amazonaws.services.dynamodbv2.local.embedded.DynamoDBEmbedded;
 import com.amazonaws.services.dynamodbv2.local.shared.access.AmazonDynamoDBLocal;
 
 import dev.rafatoba.health_tracker_aws.common.InvalidRequestException;
+import dev.rafatoba.health_tracker_aws.common.ListQuery;
 import dev.rafatoba.health_tracker_aws.common.NotFoundException;
 import dev.rafatoba.health_tracker_aws.common.PageResponse;
 
@@ -74,8 +75,8 @@ class WeightRepositoryTest {
     void eachUserOnlySeesTheirOwnWeights() {
         String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, "note"));
 
-        assertEquals(1, repository.list(userA, null, null, 30, null).items().size());
-        assertTrue(repository.list(userB, null, null, 30, null).items().isEmpty());
+        assertEquals(1, repository.list(userA, ListQuery.firstPage(30)).items().size());
+        assertTrue(repository.list(userB, ListQuery.firstPage(30)).items().isEmpty());
         assertTrue(repository.find(userA, id).isPresent());
         assertTrue(repository.find(userB, id).isEmpty());
     }
@@ -119,11 +120,11 @@ class WeightRepositoryTest {
         repository.create(userA, weight("2026-12-02T07:00:00Z", 82.0, null));
         repository.create(userA, weight("2026-12-03T07:00:00Z", 83.0, null));
 
-        PageResponse<Weight> first = repository.list(userA, null, null, 2, null);
+        PageResponse<Weight> first = repository.list(userA, ListQuery.firstPage(2));
         assertEquals(List.of(83.0, 82.0), weights(first));
         assertNotNull(first.nextCursor());
 
-        PageResponse<Weight> second = repository.list(userA, null, null, 2, first.nextCursor());
+        PageResponse<Weight> second = repository.list(userA, new ListQuery(null, null, 2, first.nextCursor()));
         assertEquals(List.of(81.0), weights(second));
         assertNull(second.nextCursor());
     }
@@ -134,7 +135,7 @@ class WeightRepositoryTest {
         repository.create(userA, weight("2026-12-01T07:00:00Z", 81.0, null));
         repository.create(userA, weight("2026-12-01T07:00:00.500Z", 82.0, null));
 
-        assertEquals(List.of(82.0, 81.0), weights(repository.list(userA, null, null, 30, null)));
+        assertEquals(List.of(82.0, 81.0), weights(repository.list(userA, ListQuery.firstPage(30))));
     }
 
     @Test
@@ -146,25 +147,24 @@ class WeightRepositoryTest {
 
         Instant from = Instant.parse("2026-12-01T00:00:00Z");
         Instant to = Instant.parse("2026-12-02T23:59:59Z");
-        assertEquals(List.of(82.0, 81.0), weights(repository.list(userA, from, to, 30, null)));
-        assertEquals(List.of(83.0, 82.0, 81.0), weights(repository.list(userA, from, null, 30, null)));
-        assertEquals(List.of(82.0, 81.0, 80.0), weights(repository.list(userA, null, to, 30, null)));
+        assertEquals(List.of(82.0, 81.0), weights(repository.list(userA, new ListQuery(from, to, 30, null))));
+        assertEquals(List.of(83.0, 82.0, 81.0), weights(repository.list(userA, new ListQuery(from, null, 30, null))));
+        assertEquals(List.of(82.0, 81.0, 80.0), weights(repository.list(userA, new ListQuery(null, to, 30, null))));
     }
 
     @Test
     void aCursorCannotBeUsedToReadAnotherUsersData() {
         repository.create(userA, weight("2026-12-01T07:00:00Z", 81.0, null));
         repository.create(userA, weight("2026-12-02T07:00:00Z", 82.0, null));
-        String cursorOfA = repository.list(userA, null, null, 1, null).nextCursor();
+        String cursorOfA = repository.list(userA, ListQuery.firstPage(1)).nextCursor();
 
-        assertTrue(repository.list(userB, null, null, 30, cursorOfA).items().isEmpty());
+        assertTrue(repository.list(userB, new ListQuery(null, null, 30, cursorOfA)).items().isEmpty());
     }
 
     @Test
-    void rejectsAnInvalidCursorAndAnInvertedRange() {
-        assertThrows(InvalidRequestException.class, () -> repository.list(userA, null, null, 30, "not-a-cursor"));
-        assertThrows(InvalidRequestException.class, () -> repository.list(userA,
-                Instant.parse("2026-12-02T00:00:00Z"), Instant.parse("2026-12-01T00:00:00Z"), 30, null));
+    void rejectsAnInvalidCursor() {
+        assertThrows(InvalidRequestException.class,
+                () -> repository.list(userA, new ListQuery(null, null, 30, "not-a-cursor")));
     }
 
     private static Weight weight(String measuredAt, double kg, String note) {

@@ -18,6 +18,7 @@ import java.util.List;
 
 import dev.rafatoba.health_tracker_aws.common.ApiExceptionHandler;
 import dev.rafatoba.health_tracker_aws.common.CurrentUser;
+import dev.rafatoba.health_tracker_aws.common.ListQuery;
 import dev.rafatoba.health_tracker_aws.common.NotFoundException;
 import dev.rafatoba.health_tracker_aws.common.PageResponse;
 
@@ -72,13 +73,23 @@ class WeightControllerTest {
     @Test
     void listPassesFiltersAndReturnsTheNextCursor() throws Exception {
         Instant from = Instant.parse("2026-11-01T00:00:00Z");
-        when(service.list("user-a", from, null, 10, null))
+        when(service.list("user-a", new ListQuery(from, null, 10, null)))
                 .thenReturn(new PageResponse<>(List.of(new Weight("w1", MEASURED_AT, 82.4, null)), "next"));
 
         mockMvc.perform(get("/api/v1/weights").param("from", "2026-11-01T00:00:00Z").param("limit", "10"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].id").value("w1"))
                 .andExpect(jsonPath("$.nextCursor").value("next"));
+    }
+
+    @Test
+    void listRejectsAnInvertedDateRange() throws Exception {
+        mockMvc.perform(get("/api/v1/weights")
+                        .param("from", "2026-12-02T00:00:00Z").param("to", "2026-12-01T00:00:00Z"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("Invalid request"));
+
+        verifyNoInteractions(service);
     }
 
     @Test

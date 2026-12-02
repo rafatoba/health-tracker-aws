@@ -1,7 +1,6 @@
 package dev.rafatoba.health_tracker_aws.weight;
 
-import java.time.Instant;
-
+import dev.rafatoba.health_tracker_aws.common.ListQuery;
 import dev.rafatoba.health_tracker_aws.common.NotFoundException;
 import dev.rafatoba.health_tracker_aws.common.PageResponse;
 
@@ -16,8 +15,8 @@ class WeightService {
         this.repository = repository;
     }
 
-    PageResponse<Weight> list(String uid, Instant from, Instant to, int limit, String cursor) {
-        return repository.list(uid, from, to, limit, cursor);
+    PageResponse<Weight> list(String uid, ListQuery query) {
+        return repository.list(uid, query);
     }
 
     Weight get(String uid, String id) {
