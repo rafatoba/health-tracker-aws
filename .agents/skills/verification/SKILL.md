@@ -13,9 +13,10 @@ Run these steps and report the real results. If a step could not run, say so and
    yourself to see the full summary before reporting.
 2. **New behavior is tested:** every new or changed endpoint has a test (`@WebMvcTest` + `MockMvc`, like
    `ping/PingControllerTest`). If not, write it before going on.
-3. **Run the app** when an endpoint, configuration or dependency changed: start it with
-   `./mvnw spring-boot:run` in the background, call the affected endpoints on `http://localhost:8080`
-   (for example `curl -s http://localhost:8080/ping`), check status code and body, then stop the app.
+3. **Run the app** when an endpoint, configuration or dependency changed. There is no local server
+   (Tomcat is excluded), so send API Gateway events through `SpringDelegatingLambdaContainerHandler`, as
+   `LambdaHandlerTest` does (with `DYNAMODB_ENDPOINT` pointing at DynamoDB Local when the endpoint uses
+   DynamoDB), and check status code and body. After deploying, call the real API with `curl`.
 4. **Review the diff:** `git status` and `git diff`. Only intended files changed; nothing from `target/`,
    `.idea/` or local config is staged; package declarations match their folders.
 5. **Report:** what ran, the outcome (with the failing output if something failed) and what was not
