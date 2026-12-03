@@ -25,20 +25,21 @@ class WeightService {
     }
 
     Weight create(String uid, WeightRequest request) {
-        String id = repository.create(uid, toWeight(null, request));
-        return toWeight(id, request);
+        String id = repository.create(uid, toWeight(null, request, 0));
+        return toWeight(id, request, WeightItemMapper.FIRST_VERSION);
     }
 
-    Weight update(String uid, String id, WeightRequest request) {
-        repository.update(uid, id, toWeight(id, request));
-        return toWeight(id, request);
+    /** Optimistic locking: only if the measurement is still at {@code expectedVersion}. */
+    Weight update(String uid, String id, long expectedVersion, WeightRequest request) {
+        long newVersion = repository.update(uid, id, toWeight(id, request, expectedVersion), expectedVersion);
+        return toWeight(id, request, newVersion);
     }
 
     void delete(String uid, String id) {
         repository.delete(uid, id);
     }
 
-    private static Weight toWeight(String id, WeightRequest request) {
-        return new Weight(id, request.measuredAt(), request.weightKg(), request.note());
+    private static Weight toWeight(String id, WeightRequest request, long version) {
+        return new Weight(id, request.measuredAt(), request.weightKg(), request.note(), version);
     }
 }

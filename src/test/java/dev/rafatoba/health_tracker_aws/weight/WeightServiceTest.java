@@ -50,6 +50,16 @@ class WeightServiceTest {
     }
 
     @Test
+    void updatePassesTheUidAndTheExpectedVersion() {
+        when(repository.update(eq("user-a"), eq("w1"), any(Weight.class), eq(3L))).thenReturn(4L);
+
+        Weight updated = service.update("user-a", "w1", 3, new WeightRequest(MEASURED_AT, 82.0, null));
+
+        assertEquals(4, updated.version());
+        verify(repository).update(eq("user-a"), eq("w1"), any(Weight.class), eq(3L));
+    }
+
+    @Test
     void getThrowsNotFoundWhenTheWeightDoesNotExist() {
         when(repository.find("user-a", "missing")).thenReturn(Optional.empty());
 

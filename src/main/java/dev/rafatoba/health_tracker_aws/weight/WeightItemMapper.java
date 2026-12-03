@@ -25,6 +25,10 @@ final class WeightItemMapper {
     static final String NOTE = "note";
     static final String CREATED_AT = "createdAt";
     static final String UPDATED_AT = "updatedAt";
+    static final String VERSION = "version";
+    static final long FIRST_VERSION = 1;
+    /** Items written before optimistic locking have no {@code version} attribute: they read as this one. */
+    static final long UNVERSIONED = 0;
 
     private WeightItemMapper() {
     }
@@ -44,16 +48,19 @@ final class WeightItemMapper {
         }
         item.put(CREATED_AT, s(SortableInstant.format(now)));
         item.put(UPDATED_AT, s(SortableInstant.format(now)));
+        item.put(VERSION, n(FIRST_VERSION));
         return item;
     }
 
     static Weight fromItem(Map<String, AttributeValue> item) {
         AttributeValue note = item.get(NOTE);
+        AttributeValue version = item.get(VERSION);
         return new Weight(
                 item.get(ID).s(),
                 SortableInstant.parse(item.get(MEASURED_AT).s()),
                 Double.parseDouble(item.get(WEIGHT_KG).n()),
-                note == null ? null : note.s());
+                note == null ? null : note.s(),
+                version == null ? UNVERSIONED : Long.parseLong(version.n()));
     }
 
     static AttributeValue measuredAt(Weight weight) {
@@ -63,6 +70,10 @@ final class WeightItemMapper {
     static AttributeValue weightKg(Weight weight) {
         // Numbers travel as text in the DynamoDB API, whatever their type
         return AttributeValue.fromN(Double.toString(weight.weightKg()));
+    }
+
+    static AttributeValue n(long value) {
+        return AttributeValue.fromN(Long.toString(value));
     }
 
     static AttributeValue s(String value) {

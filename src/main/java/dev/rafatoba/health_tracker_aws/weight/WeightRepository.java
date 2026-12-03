@@ -5,6 +5,7 @@ import static dev.rafatoba.health_tracker_aws.weight.WeightItemMapper.MEASURED_A
 import static dev.rafatoba.health_tracker_aws.weight.WeightItemMapper.NOTE;
 import static dev.rafatoba.health_tracker_aws.weight.WeightItemMapper.UPDATED_AT;
 import static dev.rafatoba.health_tracker_aws.weight.WeightItemMapper.USER_ID;
+import static dev.rafatoba.health_tracker_aws.weight.WeightItemMapper.VERSION;
 import static dev.rafatoba.health_tracker_aws.weight.WeightItemMapper.WEIGHT_KG;
 
 import java.time.Instant;
@@ -18,6 +19,7 @@ import dev.rafatoba.health_tracker_aws.common.KeyCondition;
 import dev.rafatoba.health_tracker_aws.common.ListQuery;
 import dev.rafatoba.health_tracker_aws.common.NotFoundException;
 import dev.rafatoba.health_tracker_aws.common.PageResponse;
+import dev.rafatoba.health_tracker_aws.common.PreconditionFailedException;
 import dev.rafatoba.health_tracker_aws.common.SortableInstant;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -31,6 +33,7 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 
 /**
@@ -47,6 +50,10 @@ class WeightRepository {
 
     /** Never overwrite on create; never upsert on update; never succeed silently on delete. */
     private static final String ITEM_EXISTS = "attribute_exists(#id)";
+    /** Optimistic locking: the item exists and nobody changed it since the client read that version. */
+    private static final String ITEM_EXISTS_WITH_VERSION = "attribute_exists(#id) AND #version = :expectedVersion";
+    /** Same, for an item from before optimistic locking (no version attribute, read as version 0). */
+    private static final String ITEM_EXISTS_UNVERSIONED = "attribute_exists(#id) AND attribute_not_exists(#version)";
     private static final String ITEM_DOES_NOT_EXIST = "attribute_not_exists(#id)";
 
     private final DynamoDbClient dynamoDb;
@@ -104,16 +111,32 @@ class WeightRepository {
         return id;
     }
 
-    /** Replaces the editable fields; {@code createdAt} is kept. Throws {@link NotFoundException} if missing. */
-    void update(String uid, String id, Weight weight) {
+    /**
+     * Replaces the editable fields if the item is still at {@code expectedVersion}, and returns the new
+     * version; {@code createdAt} is kept. It is a single conditional write: DynamoDB checks the version and
+     * writes atomically, with no read before.
+     *
+     * @throws NotFoundException           if the item does not exist (for this user)
+     * @throws PreconditionFailedException if it exists but someone changed it since that version
+     */
+    long update(String uid, String id, Weight weight, long expectedVersion) {
         requireUid(uid);
+        long newVersion = expectedVersion + 1;
         Map<String, String> names = Map.of(
-                "#id", ID, "#measuredAt", MEASURED_AT, "#weightKg", WEIGHT_KG, "#note", NOTE, "#updatedAt", UPDATED_AT);
+                "#id", ID, "#measuredAt", MEASURED_AT, "#weightKg", WEIGHT_KG, "#note", NOTE, "#updatedAt", UPDATED_AT,
+                "#version", VERSION);
         Map<String, AttributeValue> values = new HashMap<>(Map.of(
                 ":measuredAt", WeightItemMapper.measuredAt(weight),
                 ":weightKg", WeightItemMapper.weightKg(weight),
-                ":updatedAt", WeightItemMapper.s(SortableInstant.format(Instant.now()))));
-        String update = "SET #measuredAt = :measuredAt, #weightKg = :weightKg, #updatedAt = :updatedAt";
+                ":updatedAt", WeightItemMapper.s(SortableInstant.format(Instant.now())),
+                ":newVersion", WeightItemMapper.n(newVersion)));
+        String condition = ITEM_EXISTS_UNVERSIONED;
+        if (expectedVersion != WeightItemMapper.UNVERSIONED) {
+            condition = ITEM_EXISTS_WITH_VERSION;
+            values.put(":expectedVersion", WeightItemMapper.n(expectedVersion));
+        }
+        String update = "SET #measuredAt = :measuredAt, #weightKg = :weightKg, #updatedAt = :updatedAt,"
+                + " #version = :newVersion";
         if (weight.note() != null) {
             update += ", #note = :note";
             values.put(":note", WeightItemMapper.s(weight.note()));
@@ -126,11 +149,19 @@ class WeightRepository {
                     .tableName(tableName)
                     .key(WeightItemMapper.key(uid, id))
                     .updateExpression(update)
-                    .conditionExpression(ITEM_EXISTS)
+                    .conditionExpression(condition)
                     .expressionAttributeNames(names)
                     .expressionAttributeValues(values)
+                    // If the condition fails, DynamoDB returns the current item (at no extra cost), which tells
+                    // "does not exist" (no item) apart from "changed since" (item) without another read
+                    .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                     .build());
+            return newVersion;
         } catch (ConditionalCheckFailedException e) {
+            if (e.hasItem()) {
+                throw new PreconditionFailedException(
+                        "Weight measurement " + id + " was modified: read it again to get the current version");
+            }
             throw notFound(id);
         }
     }
