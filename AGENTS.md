@@ -45,6 +45,13 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
   expression, names and values consistent.
 - Update and delete use `attribute_exists(id)` conditions, so a missing id gives 404 instead of an upsert or
   a silent success.
+- Optimistic locking: every item has a numeric `version` (1 on create, +1 on each update). `PUT` is a single
+  conditional `UpdateItem` (`version = :expected`, no read before) with `ReturnValuesOnConditionCheckFailure`
+  to tell 404 (no item) from 412 (item changed). Items without `version` (written before this) read as
+  version 0 and are matched with `attribute_not_exists(version)`.
+- Writes return the item as stored, not as received (dates are truncated to millis when stored, for
+  example): `UpdateItem` with `ReturnValues.ALL_NEW` (no read capacity), and `create` maps back the exact
+  item it wrote, since `PutItem` cannot return the new item.
 - Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; the API is public, so it
   must not hold real health data.
 
@@ -57,6 +64,9 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
 - Every resource has three tests, mirroring `weight`: `XServiceTest` (Mockito, the caller's uid is passed
   through), `XControllerTest` (standalone MockMvc with `ApiExceptionHandler` and a mocked `CurrentUser`)
   and `XRepositoryTest` (DynamoDB Local, including cross-user isolation, order and pagination).
+- Versions travel as standard HTTP headers, not in the body: `GET`, `POST` and `PUT` return `ETag: "<version>"`;
+  `PUT` must send `If-Match: "<version>"` (`common/ETags`). Missing header gives 428, a stale version 412.
+  A browser client will need the API to expose `ETag` in CORS (`Access-Control-Expose-Headers`).
 - `POST` returns 201 with a relative `Location` (`weights/{id}`): behind API Gateway Spring sees neither
   the real host nor the stage, so an absolute URL built in the app would be wrong.
 - Git: repo `rafatoba/health-tracker-aws`. Work on a branch and open a PR; don't push to `main`.

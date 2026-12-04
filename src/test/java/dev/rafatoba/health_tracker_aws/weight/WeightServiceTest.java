@@ -28,7 +28,8 @@ class WeightServiceTest {
 
     @Test
     void createUsesTheUidOfTheCaller() {
-        when(repository.create(eq("user-a"), any(Weight.class))).thenReturn("w1");
+        when(repository.create(eq("user-a"), any(Weight.class)))
+                .thenReturn(new Weight("w1", MEASURED_AT, 82.4, "fasting", 1));
 
         Weight created = service.create("user-a", new WeightRequest(MEASURED_AT, 82.4, "fasting"));
 
@@ -47,6 +48,17 @@ class WeightServiceTest {
         assertEquals(page, service.list("user-a", query));
         verify(repository).list("user-a", query);
         verifyNoMoreInteractions(repository);
+    }
+
+    @Test
+    void updatePassesTheUidAndTheExpectedVersion() {
+        when(repository.update(eq("user-a"), eq("w1"), any(Weight.class), eq(3L)))
+                .thenReturn(new Weight("w1", MEASURED_AT, 82.0, null, 4));
+
+        Weight updated = service.update("user-a", "w1", 3, new WeightRequest(MEASURED_AT, 82.0, null));
+
+        assertEquals(4, updated.version());
+        verify(repository).update(eq("user-a"), eq("w1"), any(Weight.class), eq(3L));
     }
 
     @Test
