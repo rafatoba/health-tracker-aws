@@ -24,15 +24,14 @@ class WeightService {
                 .orElseThrow(() -> new NotFoundException("Weight measurement not found: " + id));
     }
 
+    /** Returns the measurement as stored, not as received. */
     Weight create(String uid, WeightRequest request) {
-        String id = repository.create(uid, toWeight(null, request, 0));
-        return toWeight(id, request, WeightItemMapper.FIRST_VERSION);
+        return repository.create(uid, toWeight(null, request, 0));
     }
 
-    /** Optimistic locking: only if the measurement is still at {@code expectedVersion}. */
+    /** Optimistic locking: only if the measurement is still at {@code expectedVersion}. Returns it as stored. */
     Weight update(String uid, String id, long expectedVersion, WeightRequest request) {
-        long newVersion = repository.update(uid, id, toWeight(id, request, expectedVersion), expectedVersion);
-        return toWeight(id, request, newVersion);
+        return repository.update(uid, id, toWeight(id, request, expectedVersion), expectedVersion);
     }
 
     void delete(String uid, String id) {

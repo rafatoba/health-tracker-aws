@@ -73,7 +73,7 @@ class WeightController {
             @PathVariable String id,
             @RequestHeader(name = "If-Match", required = false) String ifMatch,
             @Valid @RequestBody WeightRequest body) {
-        long expectedVersion = ETags.expectedVersion(ifMatch);
+        long expectedVersion = ETags.parseIfMatch(ifMatch);
         Weight weight = service.update(currentUser.uid(), id, expectedVersion, body);
         return ResponseEntity.ok().eTag(ETags.of(weight.version())).body(WeightResponse.from(weight));
     }

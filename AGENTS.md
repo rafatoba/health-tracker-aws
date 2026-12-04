@@ -49,6 +49,9 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
   conditional `UpdateItem` (`version = :expected`, no read before) with `ReturnValuesOnConditionCheckFailure`
   to tell 404 (no item) from 412 (item changed). Items without `version` (written before this) read as
   version 0 and are matched with `attribute_not_exists(version)`.
+- Writes return the item as stored, not as received (dates are truncated to millis when stored, for
+  example): `UpdateItem` with `ReturnValues.ALL_NEW` (no read capacity), and `create` maps back the exact
+  item it wrote, since `PutItem` cannot return the new item.
 - Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; the API is public, so it
   must not hold real health data.
 

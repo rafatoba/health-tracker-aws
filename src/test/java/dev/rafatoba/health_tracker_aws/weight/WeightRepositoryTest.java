@@ -76,7 +76,7 @@ class WeightRepositoryTest {
 
     @Test
     void eachUserOnlySeesTheirOwnWeights() {
-        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, "note"));
+        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, "note")).id();
 
         assertEquals(1, repository.list(userA, ListQuery.firstPage(30)).items().size());
         assertTrue(repository.list(userB, ListQuery.firstPage(30)).items().isEmpty());
@@ -86,7 +86,7 @@ class WeightRepositoryTest {
 
     @Test
     void aUserCannotUpdateOrDeleteAnotherUsersWeight() {
-        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null));
+        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null)).id();
 
         Weight tampered = new Weight(id, Instant.parse("2026-12-01T07:30:00Z"), 99.0, null, 1);
         assertThrows(NotFoundException.class, () -> repository.update(userB, id, tampered, 1));
@@ -99,7 +99,7 @@ class WeightRepositoryTest {
 
     @Test
     void updateReplacesTheFieldsAndRemovesAnEmptyNote() {
-        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, "fasting"));
+        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, "fasting")).id();
 
         repository.update(userA, id, new Weight(id, Instant.parse("2026-12-02T07:00:00Z"), 82.0, null, 1), 1);
 
@@ -110,18 +110,34 @@ class WeightRepositoryTest {
     }
 
     @Test
+    void createAndUpdateReturnTheWeightAsStoredNotAsReceived() {
+        // Stored dates keep milliseconds only: the returned weight must show what DynamoDB has
+        Weight created = repository.create(userA, weight("2026-12-01T07:30:00.123456Z", 82.4, "note"));
+        assertEquals(Instant.parse("2026-12-01T07:30:00.123Z"), created.measuredAt());
+        assertEquals(1, created.version());
+        assertEquals(created, repository.find(userA, created.id()).orElseThrow());
+
+        Weight updated = repository.update(userA, created.id(),
+                weight("2026-12-02T07:00:00.999999Z", 82.0, null), 1);
+        assertEquals(Instant.parse("2026-12-02T07:00:00.999Z"), updated.measuredAt());
+        assertEquals(2, updated.version());
+        assertNull(updated.note());
+        assertEquals(updated, repository.find(userA, created.id()).orElseThrow());
+    }
+
+    @Test
     void newWeightsStartAtVersionOneAndEachUpdateIncrementsIt() {
-        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null));
+        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null)).id();
         assertEquals(1, repository.find(userA, id).orElseThrow().version());
 
-        assertEquals(2, repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.3, null), 1));
-        assertEquals(3, repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.2, null), 2));
+        assertEquals(2, repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.3, null), 1).version());
+        assertEquals(3, repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.2, null), 2).version());
         assertEquals(3, repository.find(userA, id).orElseThrow().version());
     }
 
     @Test
     void anUpdateWithAStaleVersionIsRejectedAndChangesNothing() {
-        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null));
+        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null)).id();
         // Phone and laptop both read version 1; the phone saves first
         repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.0, null), 1);
 
@@ -136,13 +152,13 @@ class WeightRepositoryTest {
 
     @Test
     void anItemFromBeforeVersioningReadsAsVersionZeroAndCanBeUpdatedOnce() {
-        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null));
+        String id = repository.create(userA, weight("2026-12-01T07:30:00Z", 82.4, null)).id();
         dynamoDbLocal.dynamoDbClient().updateItem(request -> request.tableName(TABLE)
                 .key(Map.of("userId", AttributeValue.fromS(userA), "id", AttributeValue.fromS(id)))
                 .updateExpression("REMOVE version"));
         assertEquals(0, repository.find(userA, id).orElseThrow().version());
 
-        assertEquals(1, repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.0, null), 0));
+        assertEquals(1, repository.update(userA, id, weight("2026-12-01T07:30:00Z", 82.0, null), 0).version());
         // Now it is versioned: version 0 no longer matches
         assertThrows(PreconditionFailedException.class,
                 () -> repository.update(userA, id, weight("2026-12-01T07:30:00Z", 81.0, null), 0));

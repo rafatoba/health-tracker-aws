@@ -9,19 +9,20 @@ class ETagsTest {
 
     @Test
     void readsTheVersionFromAQuotedOrUnquotedTag() {
-        assertEquals(3, ETags.expectedVersion("\"3\""));
-        assertEquals(3, ETags.expectedVersion("3"));
+        assertEquals(3, ETags.parseIfMatch("\"3\""));
+        assertEquals(3, ETags.parseIfMatch("3"));
     }
 
     @Test
     void requiresTheHeader() {
-        assertThrows(PreconditionRequiredException.class, () -> ETags.expectedVersion(null));
-        assertThrows(PreconditionRequiredException.class, () -> ETags.expectedVersion(" "));
+        assertThrows(PreconditionRequiredException.class, () -> ETags.parseIfMatch(null));
+        assertThrows(PreconditionRequiredException.class, () -> ETags.parseIfMatch(" "));
     }
 
     @Test
     void aTagThatIsNotOursMatchesNoVersion() {
-        assertThrows(PreconditionFailedException.class, () -> ETags.expectedVersion("\"abc\""));
-        assertThrows(PreconditionFailedException.class, () -> ETags.expectedVersion("*"));
+        assertThrows(PreconditionFailedException.class, () -> ETags.parseIfMatch("\"abc\""));
+        assertThrows(PreconditionFailedException.class, () -> ETags.parseIfMatch("*"));
+        assertThrows(PreconditionFailedException.class, () -> ETags.parseIfMatch("W/\"3\""));
     }
 }

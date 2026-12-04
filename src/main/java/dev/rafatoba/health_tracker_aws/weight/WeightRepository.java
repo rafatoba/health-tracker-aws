@@ -33,8 +33,10 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 
 /**
  * Weight measurements in DynamoDB, one method per access pattern. It uses the low-level client so every
@@ -98,28 +100,32 @@ class WeightRepository {
         return response.hasItem() ? Optional.of(WeightItemMapper.fromItem(response.item())) : Optional.empty();
     }
 
-    /** Creates the item with a random id and returns that id. */
-    String create(String uid, Weight weight) {
+    /**
+     * Creates the item with a random id and returns it as stored (for example, {@code measuredAt} truncated to
+     * milliseconds). {@code PutItem} cannot return the new item, so it is read from the exact map written.
+     */
+    Weight create(String uid, Weight weight) {
         requireUid(uid);
         String id = UUID.randomUUID().toString();
+        Map<String, AttributeValue> item = WeightItemMapper.toNewItem(uid, id, weight, Instant.now());
         dynamoDb.putItem(PutItemRequest.builder()
                 .tableName(tableName)
-                .item(WeightItemMapper.toNewItem(uid, id, weight, Instant.now()))
+                .item(item)
                 .conditionExpression(ITEM_DOES_NOT_EXIST)
                 .expressionAttributeNames(Map.of("#id", ID))
                 .build());
-        return id;
+        return WeightItemMapper.fromItem(item);
     }
 
     /**
-     * Replaces the editable fields if the item is still at {@code expectedVersion}, and returns the new
-     * version; {@code createdAt} is kept. It is a single conditional write: DynamoDB checks the version and
-     * writes atomically, with no read before.
+     * Replaces the editable fields if the item is still at {@code expectedVersion}, and returns the item as
+     * stored after the update, with its new version; {@code createdAt} is kept. It is a single conditional
+     * write: DynamoDB checks the version and writes atomically, with no read before.
      *
      * @throws NotFoundException           if the item does not exist (for this user)
      * @throws PreconditionFailedException if it exists but someone changed it since that version
      */
-    long update(String uid, String id, Weight weight, long expectedVersion) {
+    Weight update(String uid, String id, Weight weight, long expectedVersion) {
         requireUid(uid);
         long newVersion = expectedVersion + 1;
         Map<String, String> names = Map.of(
@@ -145,7 +151,7 @@ class WeightRepository {
         }
 
         try {
-            dynamoDb.updateItem(UpdateItemRequest.builder()
+            UpdateItemResponse response = dynamoDb.updateItem(UpdateItemRequest.builder()
                     .tableName(tableName)
                     .key(WeightItemMapper.key(uid, id))
                     .updateExpression(update)
@@ -155,8 +161,10 @@ class WeightRepository {
                     // If the condition fails, DynamoDB returns the current item (at no extra cost), which tells
                     // "does not exist" (no item) apart from "changed since" (item) without another read
                     .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
+                    // The item as stored after the update; consumes no read capacity
+                    .returnValues(ReturnValue.ALL_NEW)
                     .build());
-            return newVersion;
+            return WeightItemMapper.fromItem(response.attributes());
         } catch (ConditionalCheckFailedException e) {
             if (e.hasItem()) {
                 throw new PreconditionFailedException(
