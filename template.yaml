@@ -37,6 +37,8 @@ Resources:
   ReminderWorkerFunction:
     Type: AWS::Serverless::Function
     Properties:
+      Timeout: 30
+      MemorySize: 512
       CodeUri: .                 # same jar as ApiFunction
       Handler: dev.rafatoba.health_tracker_aws.reminder.ReminderWorker::handleRequest
       Events:
