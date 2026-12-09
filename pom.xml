@@ -16,6 +16,7 @@
 		<java.version>25</java.version>
 		<aws-sdk.version>2.59.15</aws-sdk.version>
 		<dynamodb-local.version>2.6.1</dynamodb-local.version>
+		<aws-lambda-java-events.version>3.16.1</aws-lambda-java-events.version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -48,6 +49,12 @@
 			<groupId>com.amazonaws.serverless</groupId>
 			<artifactId>aws-serverless-java-container-springboot4</artifactId>
 			<version>3.0.5</version>
+		</dependency>
+		<dependency>
+			<!-- SQSEvent and SQSBatchResponse for the reminder worker (reminder/ReminderWorker) -->
+			<groupId>com.amazonaws</groupId>
+			<artifactId>aws-lambda-java-events</artifactId>
+			<version>${aws-lambda-java-events.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
