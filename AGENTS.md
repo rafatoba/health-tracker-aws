@@ -13,7 +13,11 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
 - Java 25, Spring Boot 4.2 (`spring-boot-starter-webmvc`, validation), Lombok, Maven wrapper.
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
-  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB.
+  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS.
+- Reminders: a second Lambda, `reminder/ReminderWorker`, consumes the SQS queue `RemindersQueue`
+  (dead-letter queue `RemindersDlq` after 3 receives). It is a plain `RequestHandler` without the Spring
+  context (Jackson 3 mapper in a static field) and reports bad messages through `batchItemFailures`
+  (`ReportBatchItemFailures`) instead of throwing.
 - DynamoDB through the AWS SDK v2 low-level client (`DynamoDbClient`, `url-connection-client`), one bean in
   `common/DynamoDbConfig`. Table names come from environment variables set in `template.yaml`.
 - Base package: `dev.rafatoba.health_tracker_aws`.

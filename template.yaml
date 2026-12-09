@@ -33,6 +33,39 @@ Resources:
       SnapStart:
         ApplyOn: PublishedVersions
 
+  # Consumes reminder messages from RemindersQueue. Plain handler, no Spring context.
+  ReminderWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Timeout: 30
+      MemorySize: 512
+      CodeUri: .                 # same jar as ApiFunction
+      Handler: dev.rafatoba.health_tracker_aws.reminder.ReminderWorker::handleRequest
+      Events:
+        RemindersQueueEvent:
+          Type: SQS              # event source mapping: Lambda polls the queue and deletes what succeeds
+          Properties:
+            Queue: !GetAtt RemindersQueue.Arn
+            BatchSize: 10        # up to 10 messages per invocation
+            FunctionResponseTypes:
+              - ReportBatchItemFailures  # only the failed messages go back to the queue, not the whole batch
+
+  # Reminder messages for the worker. Body: {"reminderId": "...", "userId": "..."}
+  RemindersQueue:
+    Type: AWS::SQS::Queue        # standard: at-least-once, no strict order
+    Properties:
+      VisibilityTimeout: 180     # >= 6 x the worker's 30 s timeout (AWS advice for Lambda event sources)
+      ReceiveMessageWaitTimeSeconds: 20  # long polling: fewer empty receives
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt RemindersDlq.Arn
+        maxReceiveCount: 3       # after 3 failed receives the message moves to the DLQ
+
+  RemindersDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600  # 14 days (the max), longer than the source queue's 4: a standard
+                                       # queue keeps the original enqueue time, so the age carries over
+
   Api:
     Type: AWS::Serverless::Api
     Properties:
@@ -81,6 +114,12 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${ApiFunction}
       RetentionInDays: 7
 
+  ReminderWorkerFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ReminderWorkerFunction}
+      RetentionInDays: 7
+
 Outputs:
   ApiUrl:
     Description: Base URL of the dev stage
@@ -88,3 +127,9 @@ Outputs:
   WeightsTableName:
     Description: DynamoDB table with the weight measurements
     Value: !Ref WeightsTable
+  RemindersQueueUrl:
+    Description: SQS queue the reminder worker consumes
+    Value: !Ref RemindersQueue   # Ref on a queue gives its URL
+  RemindersDlqUrl:
+    Description: Dead-letter queue for reminder messages that failed 3 times
+    Value: !Ref RemindersDlq
