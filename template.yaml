@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with DynamoDB
+Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with DynamoDB, SQS and EventBridge Scheduler
 
 Globals:
   Function:
@@ -19,9 +19,28 @@ Resources:
         Variables:
           MAIN_CLASS: dev.rafatoba.health_tracker_aws.HealthTrackerAwsApplication
           WEIGHTS_TABLE: !Ref WeightsTable
+          REMINDERS_TABLE: !Ref RemindersTable
+          REMINDERS_QUEUE_ARN: !GetAtt RemindersQueue.Arn     # target of every reminder schedule
+          SCHEDULER_GROUP: !Ref RemindersScheduleGroup        # Ref on a schedule group gives its name
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn       # role the schedules run with
+          SCHEDULER_DLQ_ARN: !GetAtt SchedulerDlq.Arn
       Policies:                  # SAM policy template: CRUD on this table and its indexes only
         - DynamoDBCrudPolicy:
             TableName: !Ref WeightsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RemindersTable
+        - Statement:             # inline statements, least privilege
+            - Effect: Allow      # create and delete schedules, only in the reminders group
+              Action:
+                - scheduler:CreateSchedule
+                - scheduler:DeleteSchedule
+              Resource: !Sub arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${RemindersScheduleGroup}/*
+            - Effect: Allow      # CreateSchedule hands SchedulerRole to the schedule: needs PassRole on it
+              Action: iam:PassRole
+              Resource: !GetAtt SchedulerRole.Arn
+              Condition:
+                StringEquals:    # and only to EventBridge Scheduler, not to any other service
+                  iam:PassedToService: scheduler.amazonaws.com
       Events:
         ProxyApi:
           Type: Api              # REST API (the one that comes up most in the exam)
@@ -66,6 +85,48 @@ Resources:
       MessageRetentionPeriod: 1209600  # 14 days (the max), longer than the source queue's 4: a standard
                                        # queue keeps the original enqueue time, so the age carries over
 
+  # One one-time schedule per reminder, named after the reminder id. Keeping them in their own group lets
+  # the API's permissions cover these schedules only.
+  RemindersScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub ${AWS::StackName}-reminders  # one group per stack, so two stacks never share schedules
+
+  # Deliveries EventBridge Scheduler could not make (queue unreachable, no permission, or still failing
+  # after an hour). RemindersDlq is something else: messages that reached the queue but the worker could
+  # not process.
+  SchedulerDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600  # 14 days (the max), time to look at what failed
+
+  # Role the schedules run with: EventBridge Scheduler assumes it to send the message to the queue.
+  # No RoleName: CloudFormation generates one, so CAPABILITY_IAM is enough (a fixed name needs
+  # CAPABILITY_NAMED_IAM).
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:  # trust policy: who may assume the role
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:      # confused deputy protection: only for schedules of this account
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:                  # what the role may do once assumed
+        - PolicyName: send-reminders
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow    # deliver to the reminders queue, and to its DLQ when delivery fails
+                Action: sqs:SendMessage
+                Resource:
+                  - !GetAtt RemindersQueue.Arn
+                  - !GetAtt SchedulerDlq.Arn
+
   Api:
     Type: AWS::Serverless::Api
     Properties:
@@ -108,6 +169,38 @@ Resources:
         ReadCapacityUnits: 5
         WriteCapacityUnits: 5
 
+  # One item per reminder. Access patterns:
+  #   get/delete one reminder -> table key (userId, id)
+  #   list a user's reminders by due date -> LSI byDueAt (userId, dueAt)
+  RemindersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:      # only key attributes are declared; the rest is schemaless
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: dueAt
+          AttributeType: S       # ISO-8601 UTC with fixed millis, so text order = time order
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH          # partition key
+        - AttributeName: id
+          KeyType: RANGE         # sort key
+      LocalSecondaryIndexes:     # same partition key, other sort key; only at table creation
+        - IndexName: byDueAt
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: dueAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      BillingMode: PROVISIONED   # with WeightsTable, 10 of the 25 RCU / 25 WCU of Always Free
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+
   ApiFunctionLogGroup:           # without this, logs are kept forever
     Type: AWS::Logs::LogGroup
     Properties:
@@ -133,3 +226,9 @@ Outputs:
   RemindersDlqUrl:
     Description: Dead-letter queue for reminder messages that failed 3 times
     Value: !Ref RemindersDlq
+  RemindersTableName:
+    Description: DynamoDB table with the reminders
+    Value: !Ref RemindersTable
+  SchedulerDlqUrl:
+    Description: Dead-letter queue for reminders EventBridge Scheduler could not deliver
+    Value: !Ref SchedulerDlq

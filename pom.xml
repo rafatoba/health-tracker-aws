@@ -72,6 +72,22 @@
 			</exclusions>
 		</dependency>
 		<dependency>
+			<!-- EventBridge Scheduler: one one-time schedule per reminder (reminder/EventBridgeReminderScheduler) -->
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>scheduler</artifactId>
+			<!-- Same lighter HTTP client as dynamodb (see SchedulerConfig) -->
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>url-connection-client</artifactId>
 		</dependency>
@@ -91,7 +107,7 @@
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
 			<scope>test</scope>
 		</dependency>
-		<!-- In-process DynamoDB for WeightRepositoryTest; needs the sqlite4java natives (see plugins) -->
+		<!-- In-process DynamoDB for the repository tests; needs the sqlite4java natives (see plugins) -->
 		<dependency>
 			<groupId>com.amazonaws</groupId>
 			<artifactId>DynamoDBLocal</artifactId>
@@ -134,6 +150,11 @@
 						<!-- Required configuration (see application.properties); on Lambda it comes from the environment -->
 						<AWS_REGION>eu-north-1</AWS_REGION>
 						<WEIGHTS_TABLE>Weights-test</WEIGHTS_TABLE>
+						<REMINDERS_TABLE>Reminders-test</REMINDERS_TABLE>
+						<REMINDERS_QUEUE_ARN>arn:aws:sqs:eu-north-1:000000000000:RemindersQueue-test</REMINDERS_QUEUE_ARN>
+						<SCHEDULER_GROUP>reminders-test</SCHEDULER_GROUP>
+						<SCHEDULER_ROLE_ARN>arn:aws:iam::000000000000:role/SchedulerRole-test</SCHEDULER_ROLE_ARN>
+						<SCHEDULER_DLQ_ARN>arn:aws:sqs:eu-north-1:000000000000:SchedulerDlq-test</SCHEDULER_DLQ_ARN>
 					</systemPropertyVariables>
 				</configuration>
 			</plugin>

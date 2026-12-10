@@ -3,9 +3,10 @@
 A version of the Health Tracker backend meant to run on AWS, instead of the current one on Google Cloud
 (`../health-tracker`: Firestore + Cloud Run). See `../CLAUDE.md` for the overall project.
 
-It is at an early stage: `GET /ping` and the first resource, weight measurements (`/api/v1/weights`, in
-DynamoDB), deployed to AWS Lambda behind API Gateway (REST API) with AWS SAM (`template.yaml`), with
-SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
+It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in DynamoDB) and reminders
+(`/api/v1/reminders`, DynamoDB + EventBridge Scheduler + SQS), deployed to AWS Lambda behind API Gateway
+(REST API) with AWS SAM (`template.yaml`), with SnapStart. There is no authentication yet (see
+`common/CurrentUser`). CI
 (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
 
 ## Stack
@@ -13,13 +14,23 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
 - Java 25, Spring Boot 4.2 (`spring-boot-starter-webmvc`, validation), Lombok, Maven wrapper.
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
-  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS.
-- Reminders: a second Lambda, `reminder/ReminderWorker`, consumes the SQS queue `RemindersQueue`
-  (dead-letter queue `RemindersDlq` after 3 receives). It is a plain `RequestHandler` without the Spring
-  context (Jackson 3 mapper in a static field) and reports bad messages through `batchItemFailures`
+  webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
+  EventBridge Scheduler.
+- Reminders: `POST /api/v1/reminders` saves the item and creates one EventBridge Scheduler one-time schedule
+  (`at(...)` in UTC, named after the reminder id, group `SCHEDULER_GROUP`, deleted after it runs) that at
+  `dueAt` sends `{"reminderId", "userId"}` to the SQS queue `RemindersQueue` with the role `SchedulerRole`;
+  deliveries it cannot make go to `SchedulerDlq`. A second Lambda, `reminder/ReminderWorker`, consumes the
+  queue (dead-letter queue `RemindersDlq` after 3 receives). It is a plain `RequestHandler` without the
+  Spring context (Jackson 3 mapper in a static field) and reports bad messages through `batchItemFailures`
   (`ReportBatchItemFailures`) instead of throwing.
+- Item and schedule cannot be written atomically, so `ReminderService` orders the steps: create writes the
+  item, then the schedule, and if the schedule fails deletes the item again (compensation) and returns 503;
+  delete removes the item, then the schedule, and only logs a failure to cancel it (still 204: the worker
+  must ignore reminders that no longer exist).
 - DynamoDB through the AWS SDK v2 low-level client (`DynamoDbClient`, `url-connection-client`), one bean in
-  `common/DynamoDbConfig`. Table names come from environment variables set in `template.yaml`.
+  `common/DynamoDbConfig`; EventBridge Scheduler the same way (`SchedulerClient`, `common/SchedulerConfig`).
+  Table names, ARNs and the schedule group come from environment variables set in `template.yaml`.
+- "Now" comes from the `Clock` bean (`common/ClockConfig`), so tests fix it instead of using the real time.
 - Base package: `dev.rafatoba.health_tracker_aws`.
 
 ## Commands
@@ -28,18 +39,20 @@ SnapStart. There is no authentication yet (see `common/CurrentUser`). CI
 - No local server (Tomcat is excluded): test through MockMvc and `LambdaHandlerTest`.
 - Repository tests run against DynamoDB Local in-process (`DynamoDBLocal` test dependency, no Docker); the
   build copies its sqlite4java native libraries to `target/native-libs`.
-- Configuration has no defaults in `application.properties` (`AWS_REGION`, `WEIGHTS_TABLE`): a missing
-  variable stops the app at startup. On Lambda they come from the environment (`template.yaml`); tests get
-  them from `systemPropertyVariables` of `maven-surefire-plugin` in `pom.xml`.
+- Configuration has no defaults in `application.properties` (`AWS_REGION`, `WEIGHTS_TABLE`,
+  `REMINDERS_TABLE`, `REMINDERS_QUEUE_ARN`, `SCHEDULER_GROUP`, `SCHEDULER_ROLE_ARN`, `SCHEDULER_DLQ_ARN`): a
+  missing variable stops the app at startup. On Lambda they come from the environment (`template.yaml`);
+  tests get them from `systemPropertyVariables` of `maven-surefire-plugin` in `pom.xml`.
 - Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally), then
   `GET <ApiUrl>ping`. Logs: `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
 
 ## Data model (DynamoDB)
 
 - One table per resource, provisioned capacity (Always Free covers 25 RCU / 25 WCU per region, shared by
-  all tables; the weights table uses 5 / 5).
+  all tables; the weights and reminders tables use 5 / 5 each).
 - Partition key `userId`, sort key `id` (random UUID): get, update and delete by key. Lists by date use a
-  local secondary index with sort key on the date (`byMeasuredAt` for weights), queried newest first.
+  local secondary index with sort key on the date (`byMeasuredAt` for weights, queried newest first;
+  `byDueAt` for reminders, soonest first).
 - Dates are stored as ISO-8601 UTC text with fixed millis (`common/SortableInstant`), so text order is
   time order. The list cursor (`common/PageCursor`) is the base64 of `sortKey|id`; the partition key always
   comes from the caller, never from the cursor.
