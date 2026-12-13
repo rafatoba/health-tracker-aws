@@ -33,7 +33,7 @@ class ReminderServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-12-10T09:00:00Z");
     private static final Instant DUE_AT = Instant.parse("2026-12-15T09:00:00Z");
-    private static final Reminder SAVED = new Reminder("r1", "Take the pill", DUE_AT, ReminderStatus.SCHEDULED, 1);
+    private static final Reminder SAVED = new Reminder("r1", "Take the pill", DUE_AT, ReminderStatus.SCHEDULED, null, 1);
 
     private final ReminderRepository repository = mock(ReminderRepository.class);
     private final ReminderScheduler scheduler = mock(ReminderScheduler.class);
@@ -61,7 +61,7 @@ class ReminderServiceTest {
 
         ArgumentCaptor<Reminder> stored = ArgumentCaptor.forClass(Reminder.class);
         verify(repository).create(eq("user-a"), stored.capture());
-        assertEquals(new Reminder(null, "Take the pill", DUE_AT, ReminderStatus.SCHEDULED, 0), stored.getValue());
+        assertEquals(new Reminder(null, "Take the pill", DUE_AT, ReminderStatus.SCHEDULED, null, 0), stored.getValue());
     }
 
     @Test

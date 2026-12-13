@@ -1,6 +1,7 @@
 package dev.rafatoba.health_tracker_aws.reminder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -93,6 +94,52 @@ class ReminderRepositoryTest {
     }
 
     @Test
+    void markSentChangesAScheduledReminderToSent() {
+        Reminder created = repository.create(userA, reminder("2026-12-15T09:00:00Z", "Take the pill"));
+        assertNull(created.sentAt());
+        Instant sentAt = Instant.parse("2026-12-15T09:00:05.123Z");
+
+        assertTrue(repository.markSent(userA, created.id(), sentAt));
+
+        Reminder sent = repository.find(userA, created.id()).orElseThrow();
+        assertEquals(ReminderStatus.SENT, sent.status());
+        assertEquals(sentAt, sent.sentAt());
+        assertEquals(created.version() + 1, sent.version());
+        assertEquals(created.text(), sent.text());
+        assertEquals(created.dueAt(), sent.dueAt());
+    }
+
+    @Test
+    void markSentTwiceFailsTheConditionTheSecondTime() {
+        String id = repository.create(userA, reminder("2026-12-15T09:00:00Z", "Take the pill")).id();
+        Instant first = Instant.parse("2026-12-15T09:00:05Z");
+        assertTrue(repository.markSent(userA, id, first));
+
+        assertFalse(repository.markSent(userA, id, Instant.parse("2026-12-15T09:01:00Z")));
+
+        Reminder sent = repository.find(userA, id).orElseThrow();
+        assertEquals(first, sent.sentAt());
+        assertEquals(2, sent.version());
+    }
+
+    @Test
+    void markSentOfAMissingReminderFailsTheCondition() {
+        assertFalse(repository.markSent(userA, "missing", Instant.parse("2026-12-15T09:00:05Z")));
+
+        // And it creates no item (no upsert)
+        assertTrue(repository.find(userA, "missing").isEmpty());
+    }
+
+    @Test
+    void aUserCannotMarkAnotherUsersReminderAsSent() {
+        String id = repository.create(userA, reminder("2026-12-15T09:00:00Z", "Take the pill")).id();
+
+        assertFalse(repository.markSent(userB, id, Instant.parse("2026-12-15T09:00:05Z")));
+
+        assertEquals(ReminderStatus.SCHEDULED, repository.find(userA, id).orElseThrow().status());
+    }
+
+    @Test
     void deleteOfAMissingIdGivesNotFound() {
         assertThrows(NotFoundException.class, () -> repository.delete(userA, "missing"));
     }
@@ -168,7 +215,7 @@ class ReminderRepositoryTest {
     }
 
     private static Reminder reminder(String dueAt, String text) {
-        return new Reminder(null, text, Instant.parse(dueAt), ReminderStatus.SCHEDULED, 0);
+        return new Reminder(null, text, Instant.parse(dueAt), ReminderStatus.SCHEDULED, null, 0);
     }
 
     private static List<String> texts(PageResponse<Reminder> page) {

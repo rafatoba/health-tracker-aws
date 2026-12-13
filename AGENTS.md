@@ -4,10 +4,10 @@ A version of the Health Tracker backend meant to run on AWS, instead of the curr
 (`../health-tracker`: Firestore + Cloud Run). See `../CLAUDE.md` for the overall project.
 
 It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in DynamoDB) and reminders
-(`/api/v1/reminders`, DynamoDB + EventBridge Scheduler + SQS), deployed to AWS Lambda behind API Gateway
-(REST API) with AWS SAM (`template.yaml`), with SnapStart. There is no authentication yet (see
-`common/CurrentUser`). CI
-(`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
+(`/api/v1/reminders`, DynamoDB + EventBridge Scheduler + SQS, sent by email through SNS), deployed to AWS
+Lambda behind API Gateway (REST API) with AWS SAM (`template.yaml`), with SnapStart. There is no
+authentication yet (see `common/CurrentUser`): until Cognito arrives, the whole API needs an API key (see
+below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
 
 ## Stack
 
@@ -15,7 +15,13 @@ It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
   webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
-  EventBridge Scheduler.
+  EventBridge Scheduler + SNS + CloudWatch alarms; Cognito is planned for authentication.
+- API key: `Auth.ApiKeyRequired` covers the whole API, so every call needs the header `x-api-key`
+  (otherwise 403). SAM creates a `PER_API` usage plan (200 requests per day, rate 5 / burst 10, on top of
+  the stage's `MethodSettings` throttling) and one key, logical id `ApiApiKey`; the stack outputs its id
+  (`ApiKeyId`), never its value. `scripts/aws-vars.ps1` reads the value into `$ApiKey` and `$Headers`
+  (`Invoke-RestMethod ... -Headers $Headers`). It is temporary protection, not authentication: a key
+  meters and throttles, it identifies no user.
 - Reminders: `POST /api/v1/reminders` saves the item and creates one EventBridge Scheduler one-time schedule
   (`at(...)` in UTC, named after the reminder id, group `SCHEDULER_GROUP`, deleted after it runs) that at
   `dueAt` sends `{"reminderId", "userId"}` to the SQS queue `RemindersQueue` with the role `SchedulerRole`;
@@ -23,6 +29,28 @@ It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in
   queue (dead-letter queue `RemindersDlq` after 3 receives). It is a plain `RequestHandler` without the
   Spring context (Jackson 3 mapper in a static field) and reports bad messages through `batchItemFailures`
   (`ReportBatchItemFailures`) instead of throwing.
+- Worker flow, per message: `find(userId, reminderId)`; missing (deleted after it was scheduled) or
+  already `SENT` (duplicate delivery: SQS is at least once) -> logged, done, no email; `SCHEDULED` ->
+  `ReminderNotifier.send` (`SnsReminderNotifier`: publish to `NotificationsTopic`, ASCII subject
+  "Health Tracker reminder", body with the text and `dueAt` in `DISPLAY_TIME_ZONE`), then
+  `ReminderRepository.markSent` (conditional: exists and `SCHEDULED`; sets `SENT`, `sentAt`, version + 1).
+  Send first, then mark: a failure in between gives a duplicate email, never a lost one. If `markSent`'s
+  condition fails, another delivery already marked it: logged, done. Any other error (DynamoDB, SNS) goes to
+  `batchItemFailures`, so the message is retried and ends in `RemindersDlq` after 3 receives. Logs carry
+  ids only, never the reminder text.
+- The worker builds its own clients (`DynamoDbClient`, `SnsClient`, `url-connection-client`, region from
+  `AWS_REGION`), `ReminderRepository` and `SnsReminderNotifier` in its public no-arg constructor, once per
+  execution environment; it reads `REMINDERS_TABLE`, `NOTIFICATIONS_TOPIC_ARN` and `DISPLAY_TIME_ZONE`
+  there and never in static initializers. Tests use the package-private constructor (repository, notifier,
+  `Clock`). Its IAM role has only `dynamodb:GetItem` / `UpdateItem` on `RemindersTable` and `sns:Publish` on
+  the topic.
+- Notifications: `NotificationsTopic` (SNS, no KMS key: CloudWatch alarms cannot publish to a topic
+  encrypted with `aws/sns`) with one email subscription to the address in the SSM parameter
+  `/health-tracker/notification-email` (template parameter `NotificationEmail`; the address is never in
+  the repo, and SNS sends a confirmation email that must be clicked once). The same topic gets reminder
+  emails and the alarms `RemindersDlqAlarm` and `SchedulerDlqAlarm` (maximum of
+  `ApproximateNumberOfMessagesVisible` above 0 in that DLQ over 5 minutes; missing data is not breaching;
+  `ALARM` and `OK` both notify).
 - Item and schedule cannot be written atomically, so `ReminderService` orders the steps: create writes the
   item, then the schedule, and if the schedule fails deletes the item again (compensation) and returns 503;
   delete removes the item, then the schedule, and only logs a failure to cancel it (still 204: the worker
@@ -42,9 +70,12 @@ It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in
 - Configuration has no defaults in `application.properties` (`AWS_REGION`, `WEIGHTS_TABLE`,
   `REMINDERS_TABLE`, `REMINDERS_QUEUE_ARN`, `SCHEDULER_GROUP`, `SCHEDULER_ROLE_ARN`, `SCHEDULER_DLQ_ARN`): a
   missing variable stops the app at startup. On Lambda they come from the environment (`template.yaml`);
-  tests get them from `systemPropertyVariables` of `maven-surefire-plugin` in `pom.xml`.
-- Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally), then
-  `GET <ApiUrl>ping`. Logs: `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
+  tests get them from `systemPropertyVariables` of `maven-surefire-plugin` in `pom.xml`. The worker does
+  not use Spring: it reads its own variables (see above) and fails at init if one is missing.
+- Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally; the SSM
+  parameter `/health-tracker/notification-email` must exist first), then `GET <ApiUrl>ping` with the
+  `x-api-key` header (`. .\scripts\aws-vars.ps1` loads `$ApiUrl` and `$Headers`). Logs:
+  `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
 
 ## Data model (DynamoDB)
 
@@ -69,8 +100,9 @@ It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in
 - Writes return the item as stored, not as received (dates are truncated to millis when stored, for
   example): `UpdateItem` with `ReturnValues.ALL_NEW` (no read capacity), and `create` maps back the exact
   item it wrote, since `PutItem` cannot return the new item.
-- Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; the API is public, so it
-  must not hold real health data.
+- Reminders have an optional `sentAt` (stored only once sent; `null` in the API while `SCHEDULED`).
+- Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; anyone with the API key acts
+  as that user, so the API must not hold real health data.
 
 ## Conventions
 
