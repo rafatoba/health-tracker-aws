@@ -2,8 +2,12 @@ package dev.rafatoba.health_tracker_aws.reminder;
 
 import static dev.rafatoba.health_tracker_aws.reminder.ReminderItemMapper.DUE_AT;
 import static dev.rafatoba.health_tracker_aws.reminder.ReminderItemMapper.ID;
+import static dev.rafatoba.health_tracker_aws.reminder.ReminderItemMapper.SENT_AT;
+import static dev.rafatoba.health_tracker_aws.reminder.ReminderItemMapper.STATUS;
 import static dev.rafatoba.health_tracker_aws.reminder.ReminderItemMapper.USER_ID;
+import static dev.rafatoba.health_tracker_aws.reminder.ReminderItemMapper.VERSION;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +30,7 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 
 /**
  * Reminders in DynamoDB, one method per access pattern, with the low-level client as in
@@ -43,6 +48,8 @@ class ReminderRepository {
     private static final String ITEM_EXISTS = "attribute_exists(#id)";
     /** Never overwrite on create. */
     private static final String ITEM_DOES_NOT_EXIST = "attribute_not_exists(#id)";
+    /** Only a reminder that exists and has not been sent yet can be marked as sent. */
+    private static final String ITEM_EXISTS_AND_SCHEDULED = "attribute_exists(#id) AND #status = :scheduled";
 
     private final DynamoDbClient dynamoDb;
     private final String tableName;
@@ -115,6 +122,37 @@ class ReminderRepository {
                     .build());
         } catch (ConditionalCheckFailedException e) {
             throw new NotFoundException("Reminder not found: " + id);
+        }
+    }
+
+    /**
+     * Marks a scheduled reminder as sent: one conditional {@code UpdateItem} that sets the status to
+     * {@link ReminderStatus#SENT}, sets {@code sentAt} and increments the version.
+     *
+     * @return false if the condition failed: the reminder no longer exists or is not
+     *         {@link ReminderStatus#SCHEDULED} (another delivery of the same message already marked it).
+     *         Any other error is thrown.
+     */
+    boolean markSent(String uid, String id, Instant sentAt) {
+        requireUid(uid);
+        try {
+            dynamoDb.updateItem(UpdateItemRequest.builder()
+                    .tableName(tableName)
+                    .key(ReminderItemMapper.key(uid, id))
+                    .updateExpression("SET #status = :sent, #sentAt = :sentAt, #version = #version + :one")
+                    .conditionExpression(ITEM_EXISTS_AND_SCHEDULED)
+                    // "status" is a DynamoDB reserved word: every name goes through a placeholder
+                    .expressionAttributeNames(Map.of(
+                            "#id", ID, "#status", STATUS, "#sentAt", SENT_AT, "#version", VERSION))
+                    .expressionAttributeValues(Map.of(
+                            ":scheduled", ReminderItemMapper.s(ReminderStatus.SCHEDULED.name()),
+                            ":sent", ReminderItemMapper.s(ReminderStatus.SENT.name()),
+                            ":sentAt", ReminderItemMapper.s(SortableInstant.format(sentAt)),
+                            ":one", ReminderItemMapper.n(1)))
+                    .build());
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
         }
     }
 

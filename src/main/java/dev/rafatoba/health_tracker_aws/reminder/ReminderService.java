@@ -64,7 +64,7 @@ class ReminderService {
         }
 
         Reminder created = repository.create(uid,
-                new Reminder(null, request.text(), request.dueAt(), ReminderStatus.SCHEDULED, 0));
+                new Reminder(null, request.text(), request.dueAt(), ReminderStatus.SCHEDULED, null, 0));
         try {
             scheduler.schedule(uid, created);
         } catch (RuntimeException scheduleError) {

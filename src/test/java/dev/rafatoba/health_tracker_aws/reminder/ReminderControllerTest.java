@@ -37,7 +37,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class ReminderControllerTest {
 
     private static final Instant DUE_AT = Instant.parse("2026-12-15T09:00:00Z");
-    private static final Reminder SAVED = new Reminder("r1", "Take the pill", DUE_AT, ReminderStatus.SCHEDULED, 1);
+    private static final Reminder SAVED = new Reminder("r1", "Take the pill", DUE_AT, ReminderStatus.SCHEDULED, null, 1);
 
     private final ReminderService service = mock(ReminderService.class);
     private final CurrentUser currentUser = mock(CurrentUser.class);
@@ -63,7 +63,8 @@ class ReminderControllerTest {
                 .andExpect(header().string("ETag", "\"1\""))
                 .andExpect(jsonPath("$.id").value("r1"))
                 .andExpect(jsonPath("$.dueAt").value("2026-12-15T09:00:00Z"))
-                .andExpect(jsonPath("$.status").value("SCHEDULED"));
+                .andExpect(jsonPath("$.status").value("SCHEDULED"))
+                .andExpect(jsonPath("$.sentAt").isEmpty()); // null while SCHEDULED
     }
 
     @Test
@@ -143,6 +144,18 @@ class ReminderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("ETag", "\"1\""))
                 .andExpect(jsonPath("$.text").value("Take the pill"));
+    }
+
+    @Test
+    void getShowsWhenASentReminderWasSent() throws Exception {
+        Reminder sent = new Reminder(
+                "r1", "Take the pill", DUE_AT, ReminderStatus.SENT, Instant.parse("2026-12-15T09:00:05Z"), 2);
+        when(service.get("user-a", "r1")).thenReturn(sent);
+
+        mockMvc.perform(get("/api/v1/reminders/r1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SENT"))
+                .andExpect(jsonPath("$.sentAt").value("2026-12-15T09:00:05Z"));
     }
 
     @Test

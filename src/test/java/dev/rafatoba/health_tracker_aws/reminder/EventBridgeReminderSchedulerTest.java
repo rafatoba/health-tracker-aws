@@ -65,7 +65,7 @@ class EventBridgeReminderSchedulerTest {
         // 10:00:45.789 at +01:00 is 09:00:45.789 UTC; the expression has no fractions of a second
         Instant dueAt = Instant.parse("2026-12-15T10:00:45.789+01:00");
 
-        scheduler.schedule("user-a", new Reminder("r1", "Take the pill", dueAt, ReminderStatus.SCHEDULED, 1));
+        scheduler.schedule("user-a", new Reminder("r1", "Take the pill", dueAt, ReminderStatus.SCHEDULED, null, 1));
 
         assertEquals("at(2026-12-15T09:00:45)", sentRequest().scheduleExpression());
     }
@@ -100,6 +100,6 @@ class EventBridgeReminderSchedulerTest {
     }
 
     private static Reminder reminder(String id, String dueAt) {
-        return new Reminder(id, "Take the pill", Instant.parse(dueAt), ReminderStatus.SCHEDULED, 1);
+        return new Reminder(id, "Take the pill", Instant.parse(dueAt), ReminderStatus.SCHEDULED, null, 1);
     }
 }

@@ -22,6 +22,8 @@ final class ReminderItemMapper {
     static final String TEXT = "text";
     static final String DUE_AT = "dueAt";
     static final String STATUS = "status";
+    /** Only once the worker has sent the reminder. */
+    static final String SENT_AT = "sentAt";
     static final String VERSION = "version";
     static final long FIRST_VERSION = 1;
 
@@ -49,6 +51,7 @@ final class ReminderItemMapper {
                 item.get(TEXT).s(),
                 SortableInstant.parse(item.get(DUE_AT).s()),
                 ReminderStatus.valueOf(item.get(STATUS).s()),
+                item.containsKey(SENT_AT) ? SortableInstant.parse(item.get(SENT_AT).s()) : null,
                 Long.parseLong(item.get(VERSION).n()));
     }
 

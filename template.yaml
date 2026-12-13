@@ -1,6 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with DynamoDB, SQS and EventBridge Scheduler
+Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with DynamoDB, SQS, EventBridge Scheduler and SNS
+
+Parameters:
+  NotificationEmail:           # resolved from Parameter Store at deploy time: the address is never in the repo
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /health-tracker/notification-email
+    Description: SSM parameter with the email address that receives reminders and alarms
 
 Globals:
   Function:
@@ -52,7 +58,8 @@ Resources:
       SnapStart:
         ApplyOn: PublishedVersions
 
-  # Consumes reminder messages from RemindersQueue. Plain handler, no Spring context.
+  # Consumes reminder messages from RemindersQueue: emails each one through NotificationsTopic and marks it
+  # SENT. Plain handler, no Spring context.
   ReminderWorkerFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -60,6 +67,20 @@ Resources:
       MemorySize: 512
       CodeUri: .                 # same jar as ApiFunction
       Handler: dev.rafatoba.health_tracker_aws.reminder.ReminderWorker::handleRequest
+      Environment:
+        Variables:
+          REMINDERS_TABLE: !Ref RemindersTable
+          NOTIFICATIONS_TOPIC_ARN: !Ref NotificationsTopic  # Ref on a topic gives its ARN
+          DISPLAY_TIME_ZONE: Europe/Berlin                  # time zone of the due time in the email
+      Policies:
+        - Statement:             # least privilege: read one reminder and mark it sent, nothing else
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt RemindersTable.Arn
+        - SNSPublishMessagePolicy:  # SAM policy template: sns:Publish on this topic only
+            TopicName: !GetAtt NotificationsTopic.TopicName
       Events:
         RemindersQueueEvent:
           Type: SQS              # event source mapping: Lambda polls the queue and deletes what succeeds
@@ -84,6 +105,56 @@ Resources:
     Properties:
       MessageRetentionPeriod: 1209600  # 14 days (the max), longer than the source queue's 4: a standard
                                        # queue keeps the original enqueue time, so the age carries over
+
+  # Reminder emails from the worker and the DLQ alarms. No KMS key: CloudWatch alarms cannot publish to a
+  # topic encrypted with the AWS managed key aws/sns.
+  NotificationsTopic:
+    Type: AWS::SNS::Topic
+
+  NotificationsEmailSubscription:
+    Type: AWS::SNS::Subscription  # SNS emails a confirmation link first: nothing arrives until it is clicked
+    Properties:
+      TopicArn: !Ref NotificationsTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  # Any message in a dead-letter queue needs a look: alarm (and email) as soon as one is visible, and again
+  # (OK) when the queue is empty.
+  RemindersDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: RemindersDlq has messages - reminders the worker failed to send 3 times
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt RemindersDlq.QueueName
+      Statistic: Maximum
+      Period: 300                # SQS sends its metrics every 5 minutes
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching  # an idle queue sends no data points: that is not an alarm
+      AlarmActions: [!Ref NotificationsTopic]
+      OKActions: [!Ref NotificationsTopic]
+
+  SchedulerDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: SchedulerDlq has messages - reminders EventBridge Scheduler could not deliver to RemindersQueue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt SchedulerDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationsTopic]
+      OKActions: [!Ref NotificationsTopic]
 
   # One one-time schedule per reminder, named after the reminder id. Keeping them in their own group lets
   # the API's permissions cover these schedules only.
@@ -131,6 +202,18 @@ Resources:
     Type: AWS::Serverless::Api
     Properties:
       StageName: dev
+      # Temporary protection until Cognito: every call needs the x-api-key header. An API key is for
+      # metering, not authentication (it identifies no user), but it keeps the URL from being open to all.
+      Auth:
+        ApiKeyRequired: true
+        UsagePlan:               # SAM creates the plan, one key (ApiApiKey) and links them to this stage
+          CreateUsagePlan: PER_API
+          Quota:
+            Limit: 200
+            Period: DAY
+          Throttle:
+            RateLimit: 5
+            BurstLimit: 10
       MethodSettings:            # request limit: the URL is public
         - ResourcePath: '/*'
           HttpMethod: '*'
@@ -232,3 +315,9 @@ Outputs:
   SchedulerDlqUrl:
     Description: Dead-letter queue for reminders EventBridge Scheduler could not deliver
     Value: !Ref SchedulerDlq
+  NotificationsTopicArn:
+    Description: SNS topic for reminder emails and DLQ alarms
+    Value: !Ref NotificationsTopic
+  ApiKeyId:
+    Description: Id of the API key (not its value; get it with aws apigateway get-api-key --include-value)
+    Value: !Ref ApiApiKey        # logical id SAM generates for the PER_API usage plan key: <Api>ApiKey
