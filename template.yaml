@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with DynamoDB, SQS, EventBridge Scheduler and SNS
+Description: Health Tracker backend - Spring Boot on Lambda behind API Gateway, with Cognito, DynamoDB, SQS, EventBridge Scheduler and SNS
 
 Parameters:
   NotificationEmail:           # resolved from Parameter Store at deploy time: the address is never in the repo
@@ -202,23 +202,51 @@ Resources:
     Type: AWS::Serverless::Api
     Properties:
       StageName: dev
-      # Temporary protection until Cognito: every call needs the x-api-key header. An API key is for
-      # metering, not authentication (it identifies no user), but it keeps the URL from being open to all.
+      # Every call needs "Authorization: Bearer <ID token>" from UserPool. API Gateway validates the token
+      # (signature, expiry, audience) before Lambda runs and passes its claims in the request context, where
+      # common/CurrentUser reads the sub. No scopes yet, so the ID token is the one to send.
       Auth:
-        ApiKeyRequired: true
-        UsagePlan:               # SAM creates the plan, one key (ApiApiKey) and links them to this stage
-          CreateUsagePlan: PER_API
-          Quota:
-            Limit: 200
-            Period: DAY
-          Throttle:
-            RateLimit: 5
-            BurstLimit: 10
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt UserPool.Arn  # token source: the Authorization header (SAM default)
       MethodSettings:            # request limit: the URL is public
         - ResourcePath: '/*'
           HttpMethod: '*'
           ThrottlingRateLimit: 5
           ThrottlingBurstLimit: 10
+
+  # Users of the API. Sign-in with email; no self sign-up: users are created by an admin
+  # (aws cognito-idp admin-create-user), and Cognito emails them a temporary password.
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes: [email]  # the email is the username
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+
+  # Client for scripts and, later, the web app: public, so no secret. Sign-in through AdminInitiateAuth
+  # (needs AWS credentials) and token refresh only.
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_ADMIN_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED  # a wrong email and a wrong password give the same error
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      RefreshTokenValidity: 1
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: days
 
   # One item per weight measurement. Access patterns:
   #   get/update/delete one measurement -> table key (userId, id)
@@ -318,6 +346,9 @@ Outputs:
   NotificationsTopicArn:
     Description: SNS topic for reminder emails and DLQ alarms
     Value: !Ref NotificationsTopic
-  ApiKeyId:
-    Description: Id of the API key (not its value; get it with aws apigateway get-api-key --include-value)
-    Value: !Ref ApiApiKey        # logical id SAM generates for the PER_API usage plan key: <Api>ApiKey
+  UserPoolId:
+    Description: Cognito user pool with the API's users
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito app client (no secret) used to sign in and get tokens
+    Value: !Ref UserPoolClient
