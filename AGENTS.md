@@ -5,9 +5,8 @@ A version of the Health Tracker backend meant to run on AWS, instead of the curr
 
 It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in DynamoDB) and reminders
 (`/api/v1/reminders`, DynamoDB + EventBridge Scheduler + SQS, sent by email through SNS), deployed to AWS
-Lambda behind API Gateway (REST API) with AWS SAM (`template.yaml`), with SnapStart. There is no
-authentication yet (see `common/CurrentUser`): until Cognito arrives, the whole API needs an API key (see
-below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
+Lambda behind API Gateway (REST API) with AWS SAM (`template.yaml`), with SnapStart. The whole API needs a
+Cognito ID token (see below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
 
 ## Stack
 
@@ -15,13 +14,26 @@ below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull re
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
   webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
-  EventBridge Scheduler + SNS + CloudWatch alarms; Cognito is planned for authentication.
-- API key: `Auth.ApiKeyRequired` covers the whole API, so every call needs the header `x-api-key`
-  (otherwise 403). SAM creates a `PER_API` usage plan (200 requests per day, rate 5 / burst 10, on top of
-  the stage's `MethodSettings` throttling) and one key, logical id `ApiApiKey`; the stack outputs its id
-  (`ApiKeyId`), never its value. `scripts/aws-vars.ps1` reads the value into `$ApiKey` and `$Headers`
-  (`Invoke-RestMethod ... -Headers $Headers`). It is temporary protection, not authentication: a key
-  meters and throttles, it identifies no user.
+  EventBridge Scheduler + SNS + CloudWatch alarms + Cognito.
+- Authentication: Cognito user pool `UserPool` (tier `ESSENTIALS`, email as username, only admins create
+  users, passwords of 12+ characters) and app client `UserPoolClient` (no secret; flows
+  `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`; `PreventUserExistenceErrors`; ID and
+  access tokens last 60 minutes, the refresh token 1 day). The API's `DefaultAuthorizer` is a Cognito
+  authorizer on the pool, without scopes, so every route needs `Authorization: Bearer <ID token>`
+  (otherwise 401 from API Gateway, before Lambda runs). The stage's `MethodSettings` still throttle.
+- API Gateway validates the token and passes its claims in the request context. `common/CurrentUser`
+  reads them from the request attribute `RequestReader.API_GATEWAY_CONTEXT_PROPERTY`
+  (`AwsProxyRequestContext` -> `getAuthorizer().getClaims().getSubject()`): the uid is the `sub` claim.
+  `getUserPrincipal()` is always null with `SpringDelegatingLambdaContainerHandler`, so don't use it. If the
+  context, the authorizer, the claims or the `sub` is missing, it throws `UnauthenticatedException` (401
+  Problem Details); there is never a default user. No Spring Security: the app trusts API Gateway, so the
+  function must only be invoked through it.
+- Users: `aws cognito-idp admin-create-user` (Cognito emails a temporary password; the first sign-in gets
+  the `NEW_PASSWORD_REQUIRED` challenge until a permanent password is set, for example with
+  `admin-set-user-password --permanent`). `scripts/aws-vars.ps1` loads `$UserPoolId` and `$ClientId`;
+  `Connect-HealthTracker -Email <email>` asks for the password (`Read-Host -AsSecureString`), calls
+  `admin-initiate-auth` (needs AWS credentials) and leaves `$Tokens` and `$Headers` in the global scope
+  (`Invoke-RestMethod ... -Headers $Headers`), printing neither tokens nor password.
 - Reminders: `POST /api/v1/reminders` saves the item and creates one EventBridge Scheduler one-time schedule
   (`at(...)` in UTC, named after the reminder id, group `SCHEDULER_GROUP`, deleted after it runs) that at
   `dueAt` sends `{"reminderId", "userId"}` to the SQS queue `RemindersQueue` with the role `SchedulerRole`;
@@ -73,8 +85,8 @@ below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull re
   tests get them from `systemPropertyVariables` of `maven-surefire-plugin` in `pom.xml`. The worker does
   not use Spring: it reads its own variables (see above) and fails at init if one is missing.
 - Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally; the SSM
-  parameter `/health-tracker/notification-email` must exist first), then `GET <ApiUrl>ping` with the
-  `x-api-key` header (`. .\scripts\aws-vars.ps1` loads `$ApiUrl` and `$Headers`). Logs:
+  parameter `/health-tracker/notification-email` must exist first), then `GET <ApiUrl>ping` with a Cognito
+  ID token (`. .\scripts\aws-vars.ps1` loads `$ApiUrl`; `Connect-HealthTracker` sets `$Headers`). Logs:
   `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
 
 ## Data model (DynamoDB)
@@ -101,15 +113,15 @@ below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull re
   example): `UpdateItem` with `ReturnValues.ALL_NEW` (no read capacity), and `create` maps back the exact
   item it wrote, since `PutItem` cannot return the new item.
 - Reminders have an optional `sentAt` (stored only once sent; `null` in the API while `SCHEDULED`).
-- Until authentication exists, `CurrentUser` returns the fixed uid `demo-user`; anyone with the API key acts
-  as that user, so the API must not hold real health data.
+- `userId` is the Cognito `sub` of the caller (stable for the life of the user, unlike the email). Items
+  written with the old fixed uid `demo-user` (before Cognito) belong to no user and are no longer reachable.
 
 ## Conventions
 
 - Unless a decision for this repo says otherwise, follow the conventions of `../health-tracker/CLAUDE.md`
   (one package per feature, uid from the JWT, Problem Details errors, `/api/v1/...`, cursor pagination,
   three tests per resource), replacing the Firestore/GCP specifics with their AWS equivalents.
-  Ask the user before choosing new AWS services (authentication is still undecided).
+  Ask the user before choosing new AWS services.
 - Every resource has three tests, mirroring `weight`: `XServiceTest` (Mockito, the caller's uid is passed
   through), `XControllerTest` (standalone MockMvc with `ApiExceptionHandler` and a mocked `CurrentUser`)
   and `XRepositoryTest` (DynamoDB Local, including cross-user isolation, order and pagination).
