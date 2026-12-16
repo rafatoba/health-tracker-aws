@@ -203,7 +203,7 @@ Resources:
     Properties:
       StageName: dev
       # Every call needs "Authorization: Bearer <ID token>" from UserPool. API Gateway validates the token
-      # (signature, expiry, audience) before Lambda runs and passes its claims in the request context, where
+      # (signature, issuer, expiry) before Lambda runs and passes its claims in the request context, where
       # common/CurrentUser reads the sub. No scopes yet, so the ID token is the one to send.
       Auth:
         DefaultAuthorizer: CognitoAuthorizer
