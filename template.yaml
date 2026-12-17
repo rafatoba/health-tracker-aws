@@ -202,14 +202,17 @@ Resources:
     Type: AWS::Serverless::Api
     Properties:
       StageName: dev
-      # Every call needs "Authorization: Bearer <ID token>" from UserPool. API Gateway validates the token
-      # (signature, issuer, expiry) before Lambda runs and passes its claims in the request context, where
-      # common/CurrentUser reads the sub. No scopes yet, so the ID token is the one to send.
+      # Every call needs "Authorization: Bearer <access token>" from UserPool with the scope health-tracker/api.
+      # API Gateway validates the token (signature, issuer, expiry, scope) before Lambda runs and passes its
+      # claims in the request context, where common/CurrentUser reads the sub. With scopes on the method,
+      # API Gateway only accepts access tokens: an ID token gets 401.
       Auth:
         DefaultAuthorizer: CognitoAuthorizer
         Authorizers:
           CognitoAuthorizer:
             UserPoolArn: !GetAtt UserPool.Arn  # token source: the Authorization header (SAM default)
+            AuthorizationScopes:   # the token needs one of these; a single one, as there is a single route
+              - health-tracker/api
       MethodSettings:            # request limit: the URL is public
         - ResourcePath: '/*'
           HttpMethod: '*'
@@ -229,16 +232,57 @@ Resources:
         PasswordPolicy:
           MinimumLength: 12
 
-  # Client for scripts and, later, the web app: public, so no secret. Sign-in through AdminInitiateAuth
-  # (needs AWS credentials) and token refresh only.
+  # The API as an OAuth resource server: its scopes are named <Identifier>/<ScopeName>, here
+  # health-tracker/api. One scope: the API has a single route ({proxy+} ANY), and with several scopes on a
+  # method one match is enough, so more scopes would not restrict anything.
+  UserPoolResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      Identifier: health-tracker
+      Name: Health Tracker API
+      Scopes:
+        - ScopeName: api
+          ScopeDescription: Full access to the Health Tracker API
+
+  # Cognito's own sign-in page (managed login) at https://<prefix>.auth.<region>.amazoncognito.com, with the
+  # OAuth endpoints /oauth2/authorize and /oauth2/token. The prefix must be unique in the region.
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: rafatoba-health-tracker-dev
+      ManagedLoginVersion: 2     # managed login (2), not the classic hosted UI (1)
+
+  # Managed login shows an error page for an app client without a style: this assigns Cognito's default one.
+  ManagedLoginBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientId: !Ref UserPoolClient
+      UseCognitoProvidedValues: true
+
+  # Client for scripts and, later, the web app: public, so no secret. Sign-in through managed login with
+  # authorization code + PKCE (the only OAuth flow allowed), which returns an access token with the API
+  # scope; SRP for an SDK sign-in without the browser; and token refresh.
   UserPoolClient:
     Type: AWS::Cognito::UserPoolClient
+    DependsOn: UserPoolResourceServer  # its scope must exist before the client can allow it
     Properties:
       UserPoolId: !Ref UserPool
       GenerateSecret: false
       ExplicitAuthFlows:
-        - ALLOW_ADMIN_USER_PASSWORD_AUTH
+        - ALLOW_USER_SRP_AUTH
         - ALLOW_REFRESH_TOKEN_AUTH
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]  # authorization code, used with PKCE: it stands in for the secret a public client lacks
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - health-tracker/api
+      SupportedIdentityProviders: [COGNITO]  # users of the pool only, no social or SAML sign-in
+      CallbackURLs:
+        - http://localhost:8765/callback  # Connect-HealthTracker in scripts/aws-vars.ps1 listens here
       PreventUserExistenceErrors: ENABLED  # a wrong email and a wrong password give the same error
       IdTokenValidity: 60
       AccessTokenValidity: 60
@@ -352,3 +396,6 @@ Outputs:
   UserPoolClientId:
     Description: Cognito app client (no secret) used to sign in and get tokens
     Value: !Ref UserPoolClient
+  LoginBaseUrl:
+    Description: Base URL of the managed login and the OAuth endpoints (/oauth2/authorize, /oauth2/token)
+    Value: !Sub https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com  # Ref on a domain gives its prefix

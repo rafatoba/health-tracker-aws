@@ -6,7 +6,7 @@ A version of the Health Tracker backend meant to run on AWS, instead of the curr
 It is at an early stage: `GET /ping`, weight measurements (`/api/v1/weights`, in DynamoDB) and reminders
 (`/api/v1/reminders`, DynamoDB + EventBridge Scheduler + SQS, sent by email through SNS), deployed to AWS
 Lambda behind API Gateway (REST API) with AWS SAM (`template.yaml`), with SnapStart. The whole API needs a
-Cognito ID token (see below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
+Cognito access token with the scope `health-tracker/api` (see below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B verify` on every pull request.
 
 ## Stack
 
@@ -16,24 +16,43 @@ Cognito ID token (see below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B ve
   webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
   EventBridge Scheduler + SNS + CloudWatch alarms + Cognito.
 - Authentication: Cognito user pool `UserPool` (tier `ESSENTIALS`, email as username, only admins create
-  users, passwords of 12+ characters) and app client `UserPoolClient` (no secret; flows
-  `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`; `PreventUserExistenceErrors`; ID and
-  access tokens last 60 minutes, the refresh token 1 day). The API's `DefaultAuthorizer` is a Cognito
-  authorizer on the pool, without scopes, so every route needs `Authorization: Bearer <ID token>`
-  (otherwise 401 from API Gateway, before Lambda runs). The stage's `MethodSettings` still throttle.
+  users, passwords of 12+ characters; don't change it: replacing the pool would lose the users and their
+  `sub`) and app client `UserPoolClient` (no secret; flows `ALLOW_USER_SRP_AUTH` and
+  `ALLOW_REFRESH_TOKEN_AUTH`; OAuth: only the `code` flow, scopes `openid`, `email` and
+  `health-tracker/api`, identity provider `COGNITO`, callback URL `http://localhost:8765/callback`;
+  `PreventUserExistenceErrors`; ID and access tokens last 60 minutes, the refresh token 1 day).
+- OAuth: `UserPoolResourceServer` (identifier `health-tracker`) defines a single scope, `api`: the API has
+  a single route (`{proxy+}` ANY), and with several scopes on a method one match is enough, so more scopes
+  would restrict nothing. `UserPoolDomain` (prefix `rafatoba-health-tracker-dev`, `ManagedLoginVersion: 2`)
+  serves managed login and the `/oauth2/*` endpoints at the stack output `LoginBaseUrl`
+  (`https://<prefix>.auth.<region>.amazoncognito.com`). `ManagedLoginBranding` assigns Cognito's default
+  style to the client (`UseCognitoProvidedValues`): without a style, the sign-in page does not work. A new
+  callback URL (for example the web app's) goes in `CallbackURLs`.
+- The API's `DefaultAuthorizer` is a Cognito authorizer on the pool with `AuthorizationScopes:
+  [health-tracker/api]`, so every route needs `Authorization: Bearer <access token>` with that scope
+  (otherwise 401 from API Gateway, before Lambda runs; an ID token is rejected too). The stage's
+  `MethodSettings` still throttle.
 - API Gateway validates the token and passes its claims in the request context. `common/CurrentUser`
   reads them from the request attribute `RequestReader.API_GATEWAY_CONTEXT_PROPERTY`
-  (`AwsProxyRequestContext` -> `getAuthorizer().getClaims().getSubject()`): the uid is the `sub` claim.
+  (`AwsProxyRequestContext` -> `getAuthorizer().getClaims().getSubject()`): the uid is the `sub` claim,
+  the same in the access and the ID token (`CognitoClaimsLambdaTest` covers both). The access token has no
+  `email` or `aud` (it has `client_id`, `scope` and `username`): don't read the email from the claims.
   `getUserPrincipal()` is always null with `SpringDelegatingLambdaContainerHandler`, so don't use it. If the
   context, the authorizer, the claims or the `sub` is missing, it throws `UnauthenticatedException` (401
   Problem Details); there is never a default user. No Spring Security: the app trusts API Gateway, so the
   function must only be invoked through it.
 - Users: `aws cognito-idp admin-create-user` (Cognito emails a temporary password; the first sign-in gets
   the `NEW_PASSWORD_REQUIRED` challenge until a permanent password is set, for example with
-  `admin-set-user-password --permanent`). `scripts/aws-vars.ps1` loads `$UserPoolId` and `$ClientId`;
-  `Connect-HealthTracker -Email <email>` asks for the password (`Read-Host -AsSecureString`), calls
-  `admin-initiate-auth` (needs AWS credentials) and leaves `$Tokens` and `$Headers` in the global scope
-  (`Invoke-RestMethod ... -Headers $Headers`), printing neither tokens nor password.
+  `admin-set-user-password --permanent`; managed login also asks for the new password). `scripts/aws-vars.ps1`
+  loads `$UserPoolId`, `$ClientId` and `$LoginUrl`; `Connect-HealthTracker` (no parameters, no AWS
+  credentials; Windows PowerShell 5.1 and PowerShell 7) signs in with authorization code + PKCE: random
+  `code_verifier` (32 bytes, base64url) and `S256` challenge, random `state`, an `HttpListener` on
+  `http://localhost:8765/` opened before the browser goes to `/oauth2/authorize` (with `prompt=login`, so
+  it can switch users), waits up to 3 minutes for `/callback` (other paths get 404), checks `state` and
+  `error`, always closes the listener, then posts the code and verifier to `/oauth2/token`. It leaves the
+  token response in `$Tokens` (`access_token`, `id_token`, `refresh_token`, `expires_in`) and the access
+  token header in `$Headers` (`Invoke-RestMethod ... -Headers $Headers`), printing no token, code or
+  verifier.
 - Reminders: `POST /api/v1/reminders` saves the item and creates one EventBridge Scheduler one-time schedule
   (`at(...)` in UTC, named after the reminder id, group `SCHEDULER_GROUP`, deleted after it runs) that at
   `dueAt` sends `{"reminderId", "userId"}` to the SQS queue `RemindersQueue` with the role `SchedulerRole`;
@@ -86,7 +105,7 @@ Cognito ID token (see below). CI (`.github/workflows/ci.yml`) runs `./mvnw -B ve
   not use Spring: it reads its own variables (see above) and fails at init if one is missing.
 - Deploy: `sam build && sam deploy` (first time `sam deploy --guided`; needs JDK 25 locally; the SSM
   parameter `/health-tracker/notification-email` must exist first), then `GET <ApiUrl>ping` with a Cognito
-  ID token (`. .\scripts\aws-vars.ps1` loads `$ApiUrl`; `Connect-HealthTracker` sets `$Headers`). Logs:
+  access token (`. .\scripts\aws-vars.ps1` loads `$ApiUrl`; `Connect-HealthTracker` sets `$Headers`). Logs:
   `sam logs --stack-name <stack> --tail`. Tear down: `sam delete`.
 
 ## Data model (DynamoDB)
