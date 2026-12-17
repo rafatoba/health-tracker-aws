@@ -264,7 +264,7 @@ Resources:
 
   # Client for scripts and, later, the web app: public, so no secret. Sign-in through managed login with
   # authorization code + PKCE (the only OAuth flow allowed), which returns an access token with the API
-  # scope; SRP for an SDK sign-in without the browser; and token refresh.
+  # scope; token refresh; and SRP, whose tokens lack the API scope, so the API rejects them.
   UserPoolClient:
     Type: AWS::Cognito::UserPoolClient
     DependsOn: UserPoolResourceServer  # its scope must exist before the client can allow it
