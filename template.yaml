@@ -17,7 +17,9 @@ Globals:
     # X-Ray for both functions; SAM adds AWSXrayWriteOnlyAccess to each role. ApiFunction (SnapStart) shows a
     # Restore subsegment instead of Initialization. Worker traces stand apart: EventBridge Scheduler does not
     # propagate the trace header.
-    Tracing: Active            # Lambda samples on its own; PassThrough (default) only traces sampled upstream calls
+    # Active: sends a segment for each sampled request (follows the upstream sampling decision, or samples
+    # itself if there is none). PassThrough (default) only forwards the trace header and sends nothing to X-Ray.
+    Tracing: Active
 
 Resources:
   ApiFunction:
