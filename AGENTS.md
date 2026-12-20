@@ -14,7 +14,7 @@ Cognito access token with the scope `health-tracker/api` (see below). CI (`.gith
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
   webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
-  EventBridge Scheduler + SNS + CloudWatch alarms + Cognito.
+  EventBridge Scheduler + SNS + CloudWatch alarms + Cognito + X-Ray.
 - Authentication: Cognito user pool `UserPool` (tier `ESSENTIALS`, email as username, only admins create
   users, passwords of 12+ characters; don't change it: replacing the pool would lose the users and their
   `sub`) and app client `UserPoolClient` (no secret; flows `ALLOW_USER_SRP_AUTH` and
@@ -82,6 +82,12 @@ Cognito access token with the scope `health-tracker/api` (see below). CI (`.gith
   emails and the alarms `RemindersDlqAlarm` and `SchedulerDlqAlarm` (maximum of
   `ApproximateNumberOfMessagesVisible` above 0 in that DLQ over 5 minutes; missing data is not breaching;
   `ALARM` and `OK` both notify).
+- Tracing: AWS X-Ray, set only in `template.yaml`: `Tracing: Active` in `Globals.Function` (both functions;
+  SAM adds `AWSXrayWriteOnlyAccess` to each role, so add no X-Ray policy by hand) and `TracingEnabled: true`
+  on `Api` (the `dev` stage records its segment and passes the trace header to Lambda). No X-Ray SDK,
+  OpenTelemetry or CloudWatch Transaction Search. `ApiFunction` traces show a `Restore` subsegment (SnapStart)
+  instead of `Initialization`; worker traces are separate, as EventBridge Scheduler does not propagate the
+  trace header. Where to see them: README, section "Tracing".
 - Item and schedule cannot be written atomically, so `ReminderService` orders the steps: create writes the
   item, then the schedule, and if the schedule fails deletes the item again (compensation) and returns 503;
   delete removes the item, then the schedule, and only logs a failure to cancel it (still 204: the worker
