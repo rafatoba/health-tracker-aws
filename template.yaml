@@ -14,6 +14,10 @@ Globals:
     Architectures: [arm64]     # Graviton: ~20% cheaper than x86
     MemorySize: 1024           # more memory = more CPU = shorter cold start
     Timeout: 30
+    # X-Ray for both functions; SAM adds AWSXrayWriteOnlyAccess to each role. ApiFunction (SnapStart) shows a
+    # Restore subsegment instead of Initialization. Worker traces stand apart: EventBridge Scheduler does not
+    # propagate the trace header.
+    Tracing: Active            # Lambda samples on its own; PassThrough (default) only traces sampled upstream calls
 
 Resources:
   ApiFunction:
@@ -202,6 +206,7 @@ Resources:
     Type: AWS::Serverless::Api
     Properties:
       StageName: dev
+      TracingEnabled: true       # the dev stage records an API Gateway segment and passes the trace header to Lambda
       # Every call needs "Authorization: Bearer <access token>" from UserPool with the scope health-tracker/api.
       # API Gateway validates the token (signature, issuer, expiry, scope) before Lambda runs and passes its
       # claims in the request context, where common/CurrentUser reads the sub. With scopes on the method,
