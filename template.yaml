@@ -61,6 +61,9 @@ Resources:
             Path: /{proxy+}      # Spring does all the routing
             Method: ANY
       AutoPublishAlias: live
+      # New version on any property change. By default SAM publishes one only when the code, Environment,
+      # MemorySize or SnapStart change: Tracing: Active stayed in $LATEST and live kept the previous version.
+      AutoPublishAliasAllProperties: true
       SnapStart:
         ApplyOn: PublishedVersions
 

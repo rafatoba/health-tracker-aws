@@ -15,6 +15,11 @@ Cognito access token with the scope `health-tracker/api` (see below). CI (`.gith
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
   webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
   EventBridge Scheduler + SNS + CloudWatch alarms + Cognito + X-Ray.
+- SnapStart only works on published versions, so API Gateway calls `ApiFunction` through the alias `live`
+  (`AutoPublishAlias`), never `$LATEST`. Keep `AutoPublishAliasAllProperties: true`: by default SAM publishes
+  a new version only when the code, `Environment`, `MemorySize` or `SnapStart` change, so any other setting
+  (`Tracing: Active`, for example) would stay in `$LATEST` while `live` keeps the previous version.
+  `ReminderWorkerFunction` has no alias or SnapStart: it runs `$LATEST`.
 - Authentication: Cognito user pool `UserPool` (tier `ESSENTIALS`, email as username, only admins create
   users, passwords of 12+ characters; don't change it: replacing the pool would lose the users and their
   `sub`) and app client `UserPoolClient` (no secret; flows `ALLOW_USER_SRP_AUTH` and
