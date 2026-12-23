@@ -3,7 +3,7 @@ Repo for the backend of my health tracker application running on an AWS environm
 
 ## Tracing
 
-Both Lambda functions and the API Gateway stage `dev` send traces to AWS X-Ray (`template.yaml`). See them
+All Lambda functions and the API Gateway stage `dev` send traces to AWS X-Ray (`template.yaml`). See them
 in the CloudWatch console, region `eu-north-1`: **X-Ray traces > Trace Map** for the service graph and
 **X-Ray traces > Traces** for single requests. `ApiFunction` uses SnapStart, so a cold start shows a
 `Restore` subsegment instead of `Initialization`. Reminder deliveries appear as separate traces of

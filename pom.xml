@@ -104,6 +104,38 @@
 			</exclusions>
 		</dependency>
 		<dependency>
+			<!-- Lambda: the pre-traffic hook invokes the new version of ApiFunction (deployment/PreTrafficHook) -->
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>lambda</artifactId>
+			<!-- Same lighter HTTP client as dynamodb -->
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<!-- CodeDeploy: the pre-traffic hook reports its result (deployment/PreTrafficHook) -->
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>codedeploy</artifactId>
+			<!-- Same lighter HTTP client as dynamodb -->
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>url-connection-client</artifactId>
 		</dependency>
