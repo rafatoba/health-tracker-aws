@@ -14,7 +14,7 @@ Globals:
     Architectures: [arm64]     # Graviton: ~20% cheaper than x86
     MemorySize: 1024           # more memory = more CPU = shorter cold start
     Timeout: 30
-    # X-Ray for both functions; SAM adds AWSXrayWriteOnlyAccess to each role. ApiFunction (SnapStart) shows a
+    # X-Ray for every function; SAM adds AWSXrayWriteOnlyAccess to each role. ApiFunction (SnapStart) shows a
     # Restore subsegment instead of Initialization. Worker traces stand apart: EventBridge Scheduler does not
     # propagate the trace header.
     # Active: sends a segment for each sampled request (follows the upstream sampling decision, or samples
@@ -66,6 +66,41 @@ Resources:
       AutoPublishAliasAllProperties: true
       SnapStart:
         ApplyOn: PublishedVersions
+      # Canary: CodeDeploy moves live to the new version in two steps, 10% of the requests for 5 minutes and
+      # then the rest, instead of all at once. If the hook fails or the alarm goes off, live goes back to the
+      # previous version and CloudFormation rolls the stack back.
+      DeploymentPreference:
+        Type: Canary10Percent5Minutes
+        Alarms:
+          - !Ref ApiLiveErrorsAlarm
+        Hooks:
+          PreTraffic: !Ref PreTrafficHookFunction  # runs before the new version gets any request
+
+  # Checks a new version of ApiFunction before it gets traffic: invokes it with a GET /ping event and tells
+  # CodeDeploy Succeeded or Failed. Plain handler, no Spring context. No AutoPublishAlias or
+  # DeploymentPreference: CodeDeploy runs its $LATEST, and the hook needs no canary of its own.
+  PreTrafficHookFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: PreTrafficHookFunctionLogGroup  # CodeDeploy runs it during the deploy: without the log group,
+                                               # Lambda would create it first and CloudFormation would fail
+    Properties:
+      # Fixed name: the CodeDeploy role SAM creates may only invoke functions named CodeDeployHook_*
+      FunctionName: !Sub CodeDeployHook_${AWS::StackName}-preTraffic
+      Timeout: 60                # longer than ApiFunction's 30 s, so a ping that times out is still reported
+      MemorySize: 512
+      CodeUri: .                 # same jar as ApiFunction
+      Handler: dev.rafatoba.health_tracker_aws.deployment.PreTrafficHook::handleRequest
+      Environment:
+        Variables:
+          NEW_VERSION_ARN: !Ref ApiFunction.Version  # version published by this deploy, not the alias
+      Policies:
+        - Statement:             # least privilege: call the new version and report the result, nothing else
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Ref ApiFunction.Version
+            - Effect: Allow      # only for deployments of ApiFunction; SAM generates both resources
+              Action: codedeploy:PutLifecycleEventHookExecutionStatus
+              Resource: !Sub arn:aws:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${ServerlessDeploymentApplication}/${ApiFunctionDeploymentGroup}
 
   # Consumes reminder messages from RemindersQueue: emails each one through NotificationsTopic and marks it
   # SENT. Plain handler, no Spring context.
@@ -115,7 +150,7 @@ Resources:
       MessageRetentionPeriod: 1209600  # 14 days (the max), longer than the source queue's 4: a standard
                                        # queue keeps the original enqueue time, so the age carries over
 
-  # Reminder emails from the worker and the DLQ alarms. No KMS key: CloudWatch alarms cannot publish to a
+  # Reminder emails from the worker and the alarms. No KMS key: CloudWatch alarms cannot publish to a
   # topic encrypted with the AWS managed key aws/sns.
   NotificationsTopic:
     Type: AWS::SNS::Topic
@@ -162,6 +197,28 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationsTopic]
+      OKActions: [!Ref NotificationsTopic]
+
+  # Rolls back a canary deployment of ApiFunction (see its DeploymentPreference), and stays on afterwards.
+  # Errors counts invocations that end in an exception or a timeout, not HTTP 5xx responses that Spring returns.
+  ApiLiveErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: ApiFunction has errors on the alias live - during a deployment, CodeDeploy rolls it back
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:                # the alias only; during a canary it covers both the old and the new version
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+        - Name: Resource         # live as text: a Ref to the alias would be circular (alias -> alarm -> alias)
+          Value: !Sub ${ApiFunction}:live
+      Statistic: Sum
+      Period: 60                 # Lambda sends its metrics every minute: several checks in the 5 minute canary
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching  # no requests, no data points: that is not an alarm
       AlarmActions: [!Ref NotificationsTopic]
       OKActions: [!Ref NotificationsTopic]
 
@@ -378,6 +435,12 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${ReminderWorkerFunction}
       RetentionInDays: 7
 
+  PreTrafficHookFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:                  # name as text, not a Ref: the function depends on this log group
+      LogGroupName: !Sub /aws/lambda/CodeDeployHook_${AWS::StackName}-preTraffic
+      RetentionInDays: 7
+
 Outputs:
   ApiUrl:
     Description: Base URL of the dev stage
@@ -398,7 +461,7 @@ Outputs:
     Description: Dead-letter queue for reminders EventBridge Scheduler could not deliver
     Value: !Ref SchedulerDlq
   NotificationsTopicArn:
-    Description: SNS topic for reminder emails and DLQ alarms
+    Description: SNS topic for reminder emails and alarms
     Value: !Ref NotificationsTopic
   UserPoolId:
     Description: Cognito user pool with the API's users

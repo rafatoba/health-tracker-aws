@@ -14,12 +14,23 @@ Cognito access token with the scope `health-tracker/api` (see below). CI (`.gith
 - Runs on AWS Lambda (`java25`, arm64) behind API Gateway, through `aws-serverless-java-container-springboot4`
   (handler `SpringDelegatingLambdaContainerHandler`, `MAIN_CLASS` env var). Tomcat is excluded from the
   webmvc starter, so there is no embedded server. Decided services: Lambda + API Gateway + DynamoDB + SQS +
-  EventBridge Scheduler + SNS + CloudWatch alarms + Cognito + X-Ray.
+  EventBridge Scheduler + SNS + CloudWatch alarms + Cognito + X-Ray + CodeDeploy (canary deployments).
 - SnapStart only works on published versions, so API Gateway calls `ApiFunction` through the alias `live`
   (`AutoPublishAlias`), never `$LATEST`. Keep `AutoPublishAliasAllProperties: true`: by default SAM publishes
   a new version only when the code, `Environment`, `MemorySize` or `SnapStart` change, so any other setting
   (`Tracing: Active`, for example) would stay in `$LATEST` while `live` keeps the previous version.
   `ReminderWorkerFunction` has no alias or SnapStart: it runs `$LATEST`.
+- Canary deployments: `DeploymentPreference` on `ApiFunction` (`Canary10Percent5Minutes`) makes CodeDeploy
+  move `live` to the new version: first the `PreTraffic` hook, then 10% of the requests for 5 minutes, then
+  the rest. If the hook reports `Failed` or `ApiLiveErrorsAlarm` goes off, `live` goes back to the previous
+  version and the stack rolls back. The worker has no canary (no alias).
+- The hook is `PreTrafficHookFunction` (`deployment/PreTrafficHook`, same jar, plain `RequestHandler` without
+  the Spring context). It invokes the new version (`NEW_VERSION_ARN`, from `!Ref ApiFunction.Version`) with an
+  API Gateway event for `GET /ping`, expects `statusCode` 200 and always reports `Succeeded` or `Failed` with
+  `codedeploy:PutLifecycleEventHookExecutionStatus`, also after an exception: otherwise CodeDeploy waits up to
+  an hour. Keep its timeout (60 s) above its Lambda client's (35 s), and that above `ApiFunction`'s (30 s).
+  Its name must start with `CodeDeployHook_`: the CodeDeploy role SAM creates can only invoke those. It must
+  have no `AutoPublishAlias` or `DeploymentPreference`. If `GET /ping` changes, change the hook too.
 - Authentication: Cognito user pool `UserPool` (tier `ESSENTIALS`, email as username, only admins create
   users, passwords of 12+ characters; don't change it: replacing the pool would lose the users and their
   `sub`) and app client `UserPoolClient` (no secret; flows `ALLOW_USER_SRP_AUTH` and
@@ -85,9 +96,10 @@ Cognito access token with the scope `health-tracker/api` (see below). CI (`.gith
   `/health-tracker/notification-email` (template parameter `NotificationEmail`; the address is never in
   the repo, and SNS sends a confirmation email that must be clicked once). The same topic gets reminder
   emails and the alarms `RemindersDlqAlarm` and `SchedulerDlqAlarm` (maximum of
-  `ApproximateNumberOfMessagesVisible` above 0 in that DLQ over 5 minutes; missing data is not breaching;
-  `ALARM` and `OK` both notify).
-- Tracing: AWS X-Ray, set only in `template.yaml`: `Tracing: Active` in `Globals.Function` (both functions;
+  `ApproximateNumberOfMessagesVisible` above 0 in that DLQ over 5 minutes) and `ApiLiveErrorsAlarm` (any
+  Lambda `Errors` on the alias `live` in 1 minute: exceptions and timeouts, not the 5xx responses Spring
+  returns). In all of them missing data is not breaching, and `ALARM` and `OK` both notify.
+- Tracing: AWS X-Ray, set only in `template.yaml`: `Tracing: Active` in `Globals.Function` (every function;
   SAM adds `AWSXrayWriteOnlyAccess` to each role, so add no X-Ray policy by hand) and `TracingEnabled: true`
   on `Api` (the `dev` stage records its segment and passes the trace header to Lambda). No X-Ray SDK,
   OpenTelemetry or CloudWatch Transaction Search. `ApiFunction` traces show a `Restore` subsegment (SnapStart)
